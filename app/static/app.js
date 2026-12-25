@@ -210,7 +210,7 @@ const EVERY = 60000;
 function openTrip(arg) {
   let legs; try { legs = unpack(arg); if (!legs.length) throw 0; } catch { $('#head').innerHTML = '<div class="mini-head"><div><h1>This link does not work</h1></div></div>'; $('#main').innerHTML = '<p class="note">The trip link is incomplete. <a href="#/">Search for trains</a></p>'; return; }
   const kept = trips.find(t => keyOf(t.legs) === keyOf(legs)), known = S.found.find(t => keyOf(t.legs) === keyOf(legs));
-  S.cur = {legs, id: kept?.id, data: known || (kept && store.get('snap:' + kept.id, null)) || null, stale: !known, extra: {}, open: new Set(), first: true, warned: new Set()};
+  S.cur = {legs, id: kept?.id, data: known || (kept && store.get('snap:' + kept.id, null)) || null, stale: !known, extra: {}, open: new Set(), auto: new Set(), tile: '', first: true, warned: new Set()};
   closeMap(); $('#map').innerHTML = '<button class="btn" id="showmap">Show the map</button>'; $('#signal').innerHTML = ''; $('#mapbox').hidden = false;
   document.title = `${legs[0].from.name} to ${legs.at(-1).to.name}`;
   if (S.cur.data) drawTrip(); else { $('#head').innerHTML = `<div class="mini-head"><a class="icon" href="#/" aria-label="Back">${icon('back')}</a><div><h1>${esc(legs[0].from.name)} ${icon('later')} ${esc(legs.at(-1).to.name)}</h1><p>Getting live data…</p></div></div><div class="busy"><i></i></div>`; $('#main').innerHTML = '<div class="ghost"></div><div class="ghost"></div>'; }
@@ -272,8 +272,8 @@ const sizes = new ResizeObserver(placeAll);  // opening and closing the folds mo
 /* The stop it is at or heading for, estimated for this very moment */
 function enRoute(l) {
   const w = l.live && !l.cancelled ? whereabouts(l) : null; if (!w) return '';
-  if (w.at) return `Should be at <b>${esc(w.at.name)}</b> now, leaves ${fmt(w.dep)}`;
-  const m = left(w.arr); return `Next stop <b>${esc(w.next.name)}</b> at ${fmt(w.arr)}, ${m ? `in ${span(m)}` : 'any moment now'}`;
+  if (w.at) return `Now at <b>${esc(w.at.name)}</b>, leaves ${fmt(w.dep)}`;
+  const m = left(w.arr); return `<b>${esc(w.next.name)}</b> ${m ? `in ${span(m)}` : 'any moment now'}`;
 }
 setInterval(() => {
   const c = S.cur; if (!c?.data || document.hidden) return;
@@ -307,64 +307,90 @@ function headline() {
   const box = $('#bigstrip'), bar = strip(d, Date.now()), at = bar.match(/class="now" style="left:([\d.]+)%/)?.[1], rest = bar.replace(/<i class="now".*?<\/i>/, ''), pin = $('.now', box);
   if (pin && at && c.bar === rest) pin.style.left = `${at}%`; else { box.innerHTML = bar; c.bar = rest; }
 }
-const fold = (key, name, label, extra, body) => { const open = S.cur.open.has(key); return `<div class="fact"><button class="line" data-fold="${key}" aria-expanded="${open}">${icon(name)}<span>${label}</span>${extra}${icon('down')}</button><div class="fold ${open ? 'open' : ''}"><div ${open ? '' : 'inert'}>${body}</div></div></div>`; };
-const fact = (name, label, cls = '') => `<div class="fact"><p class="line ${cls}">${icon(name)}<span>${label}</span></p></div>`;
-const wait = (name, label) => `<div class="fact"><p class="line dim">${icon(name)}<span>${label}</span></p></div>`;
+/* Everything about a train that is not a time or a station sits in small tiles below the timeline. A tap opens the details */
+const wait = (name, label) => ({name, label, value: 'Checking…', dim: true});
+const notice = (key, text) => `<button class="notice" data-fold="${key}" aria-expanded="${S.cur.open.has(key)}">${icon('warn')}<span>${text}</span></button>`;
 
 function getOn(l, p) {
-  if (!p) return S.cur.extra.platform ? '' : wait('platform', 'Checking when it reaches the platform…');
-  if (!p.startsHere) return !p.arrival ? '' : fact('platform', p.wait > 1 ? `<b>At the platform from ${fmt(p.arrival)}</b>, ${p.wait} min before it leaves. Comes from ${esc(p.comesFrom)}` : `<b>Arrives ${fmt(p.arrival)} and leaves within ${p.wait === 1 ? 'a minute' : 'moments'}</b>, so be ready. Comes from ${esc(p.comesFrom)}`);
+  if (!p) return S.cur.extra.platform ? null : wait('platform', 'Train at platform');
+  const tile = (value, body, alert) => ({name: 'platform', label: 'Train at platform', value, body: `<p>${body}</p>`, alert});
+  if (!p.startsHere) return !p.arrival ? null : p.wait > 1 ? tile(`From ${fmt(p.arrival)}`, `At the platform ${p.wait} min before it leaves. Comes from ${esc(p.comesFrom)}.`) : tile(`At ${fmt(p.arrival)}, be ready`, `Arrives ${fmt(p.arrival)} and leaves within ${p.wait === 1 ? 'a minute' : 'moments'}. Comes from ${esc(p.comesFrom)}.`);
   const n = p.inbound;
-  if (!n) return fact('platform', `<b>Starts here.</b> ${p.track ? 'No incoming train found, so we can’t say when the doors open' : 'We look for its incoming train once the platform is known'}`);
-  return fact('platform', `<b>Starts here, probably at the platform from ${fmt(n.real)}.</b> ${esc(short(n.name || 'A train'))}${n.from ? ` from ${esc(n.from)}` : ''} ends there${n.delay > 0 ? `, now ${n.delay} min late` : ''}${n.tight ? '. That is tight, so yours may leave late' : ''}`, n.tight ? 'alert' : '');
+  if (!n) return tile('Starts here', p.track ? 'No incoming train found, so we can’t say when the doors open.' : 'We look for its incoming train once the platform is known.');
+  return tile(`From about ${fmt(n.real)}`, `Your train starts here. ${esc(short(n.name || 'A train'))}${n.from ? ` from ${esc(n.from)}` : ''} ends at this platform then${n.delay > 0 ? `, now ${n.delay} min late` : ''}, and probably becomes yours.${n.tight ? ' That is tight, so yours may leave late.' : ''}`, n.tight);
 }
 const usualNote = b => b.guess ? '<p class="fine">Based on the platforms these trains usually have.</p>' : '';
-function seat(l, b, i, run) {
-  if (!b) return S.cur.extra.boarding ? '' : wait('seat', 'Looking up the platform layout…');
-  if (b.waiting) return fact('seat', `Where to board: known once ${esc(b.station)} has a platform`);
-  if (b.same) return fact('seat', `<b>Sit anywhere.</b> Your next train ${b.guess ? 'usually ' : ''}leaves from the same platform, track ${esc(b.next)}`);
-  if (!b.part) return b.exits.length ? fold('seat' + i, 'seat', `Stairs and lifts at ${esc(b.station)}`, '', platform(b)) : '';
-  const at = p => p === 'middle' ? 'in the middle' : `at the ${p}`;
-  if (run) return fold('seat' + i, 'seat', `<b>Get off ${at(b.off)}</b> ${b.goal === 'change' ? 'for the shortest change' : 'to get out fast'}`, '', `${platform(b)}<p class="fine">Front means the way the train is moving when it arrives. Trains don’t always stop at the same spot, so take it as a guide.</p>${usualNote(b)}`);
+function seat(l, b, run) {
+  if (!b) return S.cur.extra.boarding ? null : wait('seat', run ? 'Get off' : 'Board');
+  const tile = (label, value, body) => ({name: 'seat', label, value, body});
+  if (b.waiting) return tile('Board', 'Not known yet', `<p>We can say where to board once ${esc(b.station)} has a platform.</p>`);
+  if (b.same) return tile(run ? 'Get off' : 'Board', 'Anywhere', `<p>Your next train ${b.guess ? 'usually ' : ''}leaves from the same platform, track ${esc(b.next)}.</p>`);
+  if (!b.part) return b.exits.length ? tile('Way out', 'Stairs and lifts', `<p>Stairs and lifts at ${esc(b.station)}</p>${platform(b)}`) : null;
+  const at = p => p === 'middle' ? 'in the middle' : `at the ${p}`, cap = t => t[0].toUpperCase() + t.slice(1), why = b.goal === 'change' ? 'for the shortest change' : 'to get out fast';
+  if (run) return tile('Get off', cap(at(b.off)), `<p>Get off ${at(b.off)} ${why} at ${esc(b.station)}.</p>${platform(b)}<p class="fine">Front means the way the train is moving when it arrives. Trains don’t always stop at the same spot, so take it as a guide.</p>${usualNote(b)}`);
   const turn = b.turns.length ? ` The train changes direction in ${b.turns.map(esc).join(' and ')}, so the ${b.part} becomes the ${b.off} on arrival.` : '';
-  return fold('seat' + i, 'seat', `<b>Board ${at(b.part)}</b> ${b.goal === 'change' ? 'for the shortest change' : 'to get out fast'}`, '', `${platform(b)}<p class="fine">${b.end ? `Wait at the ${b.end} end of the train.` : ''}${turn} Saves up to about ${b.saves} m of walking. Trains don’t always stop at the same spot, so take it as a guide.</p>${usualNote(b)}`);
+  return tile('Board', cap(at(b.part)), `<p>Board ${at(b.part)} ${why} at ${esc(b.station)}.</p>${platform(b)}<p class="fine">${b.end ? `Wait at the ${b.end} end of the train.` : ''}${turn} Saves up to about ${b.saves} m of walking. Trains don’t always stop at the same spot, so take it as a guide.</p>${usualNote(b)}`);
 }
+/* The last seven days, and what they mean for today */
+function past(l, w, d) {
+  const n = w ? w.ran + w.cancelled : 0, some = d.legs.length > 1, notes = [some ? `${pct(l.arrRisk.late6)}% chance to arrive 6 min late or more. In 9 of 10 cases it is at most ${l.arrRisk.p90} min late.` : '', l.known === false ? 'There is little history for this train, so its delay is a rough guess.' : ''].filter(Boolean).join(' ');
+  return {name: 'cal', label: 'Last 7 days', value: n ? `${w.onTime} of ${n} on time` : w ? 'No times known' : 'No record', extra: n ? miniweek(w) : '',
+    body: `${w ? `<p>${weekText(w)}${w.typical != null ? `, usually ${w.typical > 0 ? `${w.typical} min late` : 'punctual'}` : ''}.</p>${week(w, l.to.name)}` : '<p>No record for this train in the last week.</p>'}${notes ? `<p class="fine">${notes}</p>` : ''}`};
+}
+function coverage(r, i) {
+  if (!r) return S.cur.extra.route ? null : wait('signal', 'Mobile signal');
+  const label = `${r.network ? esc(NETS[r.network]) : 'Mobile'} signal`;
+  if (r.abroad > .5) return {name: 'signal', label, value: 'No data abroad', body: `<p>${signalText(r)}.</p>`};
+  return {name: 'signal', label, value: S.cur.asking ? 'Checking…' : r.good > .985 ? 'Good all the way' : `Good for ${Math.round(r.good * 100)}%`,
+    body: `${networkPick(i)}<div class="${S.cur.asking ? 'asking' : ''}"><p>${signalText(r)}.</p>${signal(r, i)}${legend(r)}</div>`};
+}
+/* Only long-distance trains have seats to reserve */
+const reserve = l => /^(ICE?|ECE?|RJX?|TGV|NJ|FLX|EN)(\b|\d)/.test(l.name) ? ' Reserve a seat if you can.' : '';
 function crowd(w, l) {
-  if (l.busyNow || l.shortNow) return fact('people', `<b>${l.busyNow ? 'DB expects this train to be very full today' : 'Coaches are missing today'}.</b> ${l.busyNow && l.shortNow ? 'Coaches are missing too. ' : ''}${l.busyNow ? 'Reserve a seat if you can' : 'It may be fuller than usual'}`, 'alert');
-  if (!w) return '';
-  const s = w.short ? `Coaches were missing on ${w.short} of the last ${w.runs} runs` : '';
-  if (w.busy) return fact('people', `<b>Reported very busy on ${w.busy} of the last ${w.runs} runs.</b> ${s || 'Reserve a seat if you can'}`, 'alert');
-  return fact('people', s ? `<b>${s}</b>, so it may be fuller` : 'No crowding reported in the last week');
+  const tile = (value, body, alert) => ({name: 'people', label: 'Crowding', value, body: `<p>${body}</p>`, alert});
+  if (l.busyNow || l.shortNow) return tile(l.busyNow ? 'Very full today' : 'Coaches missing', `${l.busyNow ? 'DB expects this train to be very full today.' : 'Coaches are missing today, so it may be fuller than usual.'}${l.busyNow && l.shortNow ? ' Coaches are missing too.' : ''}${reserve(l)}`, true);
+  if (!w) return null;
+  const s = w.short ? `Coaches were missing on ${w.short} of the last ${w.runs} runs.` : '';
+  if (w.busy) return tile(`Very busy ${w.busy} of ${w.runs} days`, `Reported very busy on ${w.busy} of the last ${w.runs} runs. ${s}${reserve(l)}`, true);
+  return s ? tile('May be fuller', s) : tile('None reported', 'No crowding was reported for this train in the last week.');
 }
 /* Only said when it matters: the ticket you picked does not cover this train, or covers an IC or ICE */
 function fits(l) {
   if (mine.ticket === 'any' || !l.tickets || !l.rail) return '';
-  if (!l.tickets.includes(mine.ticket)) return fact('warn', `<b>Not covered by your ${TICKETS[mine.ticket]}.</b> You need another ticket for this train`, 'alert');
-  return mine.ticket === 'd' && /^(ICE?)\b|^IC\d/.test(l.name) ? fact('star', '<b>Your Deutschland-Ticket is valid here.</b> This section is open to regional tickets, 2nd class only') : '';
+  if (!l.tickets.includes(mine.ticket)) return `<p class="notice">${icon('warn')}<span><b>Not covered by your ${TICKETS[mine.ticket]}.</b> You need another ticket.</span></p>`;
+  return mine.ticket === 'd' && /^(ICE?)\b|^IC\d/.test(l.name) ? `<p class="notice good">${icon('star')}<span><b>Deutschland-Ticket valid here,</b> 2nd class only</span></p>` : '';
 }
 const legend = r => `<ul class="legend">${[3, 2, 1, 0].map(l => `<li><i class="s${l}"></i>${levels(r.network)[l]}</li>`).join('')}</ul>`;
+const riding = l => ms(l.from.real) <= Date.now() && ms(l.to.real) > Date.now();
+/* The line shows stations and nothing else: which train, where it is now, and the stops */
 function leg(l, i, d) {
-  const x = S.cur.extra, r = x.route?.[i], w = l.week, now = Date.now(), run = ms(l.from.real) <= now && ms(l.to.real) > now, gone = ms(l.to.real) <= now;
-  const where = l.cancelled ? '<b class="badt">Cancelled</b>' : S.cur.stale && !S.cur.failed ? 'Getting live data…' : l.missing ? 'No live data right now' : !l.live ? 'No live data yet, using past trips'
-    : l.position?.started ? `Last seen at ${esc(l.position.stop)}, ${l.position.delay > 0 ? `<b class="${lateTone(l.position.delay)}t">${l.position.delay} min late</b>` : '<b class="goodt">on time</b>'}` : l.position?.delay > 0 ? `<b class="${lateTone(l.position.delay)}t">${l.position.delay} min late</b> before it starts` : 'Not left its first station yet';
-  const mids = (l.stops || []).slice(1, -1);
-  const going = run ? enRoute(l) : '';
+  const run = riding(l), gone = ms(l.to.real) <= Date.now(), c = S.cur, mids = (l.stops || []).slice(1, -1), key = 'stops' + i, p = l.position;
+  if (run && !c.auto.has(i)) { c.auto.add(i); if (mids.length <= 8) c.open.add(key); }  // on board, the next stops matter most
+  const open = c.open.has(key), going = run ? enRoute(l) : '', late = p?.delay > 0 ? `<b class="${lateTone(p.delay)}t">${p.delay} min late</b>` : '<b class="goodt">On time</b>';
+  const where = l.cancelled ? '<b class="badt">Cancelled</b>' : c.stale && !c.failed ? 'Getting live data…' : l.missing ? 'No live data right now' : !l.live ? 'No live data yet, using past trips'
+    : p?.started ? run || gone ? late : `${late}, last seen at ${esc(p.stop)}` : p?.delay > 0 ? `${late} before it starts` : 'Not left its first station yet';
   return `<li class="leg ${l.cancelled ? 'dead' : ''} ${gone ? 'gone' : ''}" style="--n:${i};--at:${along(l)}">
     <div class="stop">${clock(l.from)}<h3>${esc(l.from.name)}</h3>${track(l.from)}</div>
     <div class="ride"><i class="wire ${run ? 'going' : ''}" aria-hidden="true"></i><div class="body">
-      <div class="name"><b>${esc(short(l.name))}</b><span>${l.headsign ? 'to ' + esc(l.headsign) : ''}</span></div>
-      ${going ? `<p class="go">${going}</p>` : ''}<p class="where">${where}</p>
-      ${(l.alerts || []).map(a => fact('warn', esc(a), 'alert')).join('')}
-      ${gone ? '' : fits(l)}
-      ${gone || run ? '' : getOn(l, x.platform?.[i])}
-      ${gone || !l.rail ? '' : seat(l, x.boarding?.[i], i, run)}
-      ${w ? fold('week' + i, 'cal', `<b>${weekText(w)}</b>${w.typical != null ? `, usually ${w.typical > 0 ? `${w.typical} min late` : 'punctual'}` : ''}`, miniweek(w), week(w, l.to.name)) : l.rail ? fact('cal', 'No record for this train in the last week') : ''}
-      ${l.rail ? crowd(w, l) : '<p class="fine">For buses, trams and the U-Bahn we have no delay history, so the odds assume they run on time.</p>'}
-      ${r ? r.abroad > .5 ? fact('signal', signalText(r)) : fold('sig' + i, 'signal', S.cur.asking ? `Checking ${mine.network ? esc(NETS[mine.network]) : 'all networks'}…` : signalText(r), '', networkPick(i) + `<div class="${S.cur.asking ? 'asking' : ''}">${signal(r, i)}${legend(r)}</div>`) : x.route ? '' : wait('signal', 'Checking mobile coverage…')}
-      ${mids.length ? fold('stops' + i, 'stops', `${mids.length} stop${mids.length > 1 ? 's' : ''} on the way, ${span(mins(l.to.real || l.to.sched, l.from.real || l.from.sched))}`, '', `<ol class="mids">${mids.map(s => `<li class="${s.passed ? 'done' : ''}"><div class="when">${[['arr', s.arr], ['dep', s.dep]].map(([k, t]) => t.sched || t.real ? `<p><small>${k}</small>${clock({...t, cancelled: s.cancelled})}</p>` : '').join('')}</div><div class="where-at"><span>${esc(s.name)}</span>${track(s.dep) || (l.rail ? '<small>Platform not known</small>' : '')}</div></li>`).join('')}</ol>`) : ''}
-      ${l.rail && !l.cancelled && !gone && (d.legs.length > 1 || l.known === false) ? `<p class="fine">${d.legs.length > 1 ? `${pct(l.arrRisk.late6)}% chance to arrive 6 min late or more. In 9 of 10 cases it is at most ${l.arrRisk.p90} min late. ` : ''}${l.known === false ? 'There is little history for this train, so its delay is a rough guess.' : ''}</p>` : ''}
+      <div class="top"><p class="name"><b>${esc(short(l.name))}</b>${l.headsign ? `<span>to ${esc(l.headsign)}</span>` : ''}</p>${mids.length ? `<button class="toggle" data-fold="${key}" aria-expanded="${open}" aria-controls="${key}">${mids.length} stop${mids.length > 1 ? 's' : ''}${icon('down')}</button>` : ''}</div>
+      <p class="where">${where}${going ? ` <span class="go">${going}</span>` : ''}</p>
+      ${(l.alerts || []).map((a, k) => notice(`alert${i}-${k}`, esc(a))).join('')}${gone ? '' : fits(l)}
+      ${mids.length ? `<div class="fold ${open ? 'open' : ''}" id="${key}"><div ${open ? '' : 'inert'}><ol class="mids">${mids.map(s => `<li class="${s.passed ? 'done' : ''}"><div class="when">${[['arr', s.arr], ['dep', s.dep]].map(([k, t]) => t.sched || t.real ? `<p><small>${k}</small>${clock({...t, cancelled: s.cancelled})}</p>` : '').join('')}</div><div class="where-at"><span>${esc(s.name)}</span>${track(s.dep) || (l.rail ? '<small>Platform not known</small>' : '')}</div></li>`).join('')}</ol></div></div>` : ''}
     </div></div>
     <div class="stop end">${clock(l.to)}<h3>${esc(l.to.name)}</h3>${track(l.to)}</div></li>`;
+}
+function extras(d) {
+  const c = S.cur, x = c.extra;
+  const sets = d.legs.map((l, i) => {
+    if (l.cancelled || ms(l.to.real || l.to.sched) <= Date.now()) return '';
+    const run = riding(l), list = [run ? null : getOn(l, x.platform?.[i]), l.rail ? seat(l, x.boarding?.[i], run) : null, l.rail ? past(l, l.week, d) : null, l.rail ? crowd(l.week, l) : null, coverage(x.route?.[i], i)].filter(Boolean);
+    const tiles = list.map((t, k) => {
+      const key = t.name + i, open = c.tile === key, cls = `tile ${t.alert ? 'alert' : ''} ${t.dim ? 'dim' : ''} ${k === list.length - 1 && k % 2 === 0 ? 'full' : ''}`, face = `${icon(t.name)}<span><small>${t.label}</small><b>${t.value}</b></span>${t.extra ?? ''}`;
+      return t.body ? `<button class="${cls}" data-tile="${key}" aria-expanded="${open}" aria-controls="tile-${key}">${face}</button><div class="panel" id="tile-${key}" ${open ? '' : 'hidden'}>${t.body}</div>` : `<div class="${cls}">${face}</div>`;
+    }).join('');
+    return `<div class="set" data-leg="${i}">${d.legs.length > 1 ? `<h3>${esc(short(l.name))} <span>from ${esc(l.from.name)}</span></h3>` : ''}<div class="tiles">${tiles}</div>${l.rail ? '' : '<p class="fine">For buses, trams and the U-Bahn we have no delay history, so the odds assume they run on time.</p>'}</div>`;
+  }).join('');
+  return sets && `<section class="extras"><h2>Good to know</h2>${sets}</section>`;
 }
 const hike = (big, small) => `<li class="hike">${icon('walk')}<p><b>${esc(big)}</b> ${esc(small)}</p></li>`;
 function change(l, i, d) {
@@ -375,7 +401,7 @@ function change(l, i, d) {
 }
 function drawTrip() {
   const c = S.cur, d = c.data; if (!d) return;
-  const o = odds(d), a = d.legs[0].from, b = d.legs.at(-1).to, focus = document.activeElement?.dataset?.fold, eta = t => ms(b.sched) + Math.max(t, 0) * 6e4, over = ms(b.real || b.sched) < Date.now(), n = d.legs.length;
+  const o = odds(d), a = d.legs[0].from, b = d.legs.at(-1).to, held = document.activeElement?.dataset, focus = held?.fold ? `[data-fold="${held.fold}"]` : held?.tile ? `[data-tile="${held.tile}"]` : '', eta = t => ms(b.sched) + Math.max(t, 0) * 6e4, over = ms(b.real || b.sched) < Date.now(), n = d.legs.length;
   // Once there is a live delay, the whole page uses that one arrival time. The odds then say how much later it could get.
   const end = arrival(d), live = !over && end.live, latest = eta(end.worst);
   c.stage = stage(d);
@@ -389,10 +415,11 @@ function drawTrip() {
       <button class="btn" data-act="share">${icon('share')}Share</button><button class="btn" data-act="calendar">${icon('cal')}Calendar</button>
       ${'Notification' in window && Notification.permission === 'default' ? `<button class="btn" data-act="alerts">${icon('bell')}Alerts</button>` : ''}</div>
     <ol class="line-up ${first ? 'fresh' : ''}">${d.legs[0].walk ? hike(`Start walking by ${fmt(ms(a.real || a.sched) / 1000 - d.legs[0].walk * 60)}`, `${d.legs[0].walk} min on foot to ${a.name}`) : ''}${d.legs.map((l, i) => (l.connection ? change(l, i, d) : '') + leg(l, i, d)).join('')}${d.legs.at(-1).after ? hike(`There by about ${fmt(ms(b.real || b.sched) / 1000 + d.legs.at(-1).after * 60)}`, `${d.legs.at(-1).after} min on foot from ${b.name}`) : ''}</ol>
+    ${extras(d)}
     ${ms(a.real || a.sched) < Date.now() ? '' : `<div class="whole"><h2>Whole trip</h2><div class="pair"><button class="btn" data-swap="earlier" data-at="${n}">${icon('earlier')}Travel earlier</button><button class="btn" data-swap="later" data-at="0">Travel later${icon('later')}</button></div></div>`}
     <p class="stamp"><button class="icon" id="now" data-act="refresh" aria-label="Refresh">${icon('refresh')}</button><span>${d.now ? `${c.failed ? '<b class="badt">No connection.</b> Estimated from the live data of' : 'Live data from'} ${new Date(Math.min(...d.legs.map(l => l.fetched ?? d.now)) * 1000).toLocaleTimeString('de-DE')}. ${c.failed ? 'Trying again every 20 seconds.' : 'Updates every minute, estimated in between.'}` : c.failed ? '<b class="badt">Update failed.</b> Trying again every 20 seconds.' : 'Getting live data…'}</span></p>`;
   if (!first && !still.matches) $$('#main [data-v]').forEach((e, i) => { if (prev[i] && prev[i] !== e.dataset.v) e.animate([{translate: '0 -60%', opacity: 0}, {translate: '0 0', opacity: 1}], {duration: 420, easing: 'cubic-bezier(.2,.9,.2,1)'}); });
-  if (focus) $(`[data-fold="${focus}"]`)?.focus({preventScroll: true});
+  if (focus) $(focus)?.focus({preventScroll: true});
   sizes.disconnect(); $$('#main .ride').forEach(r => sizes.observe(r)); placeAll();
   c.first = false;
 }
@@ -416,7 +443,7 @@ function scrub(box, x) {
 document.addEventListener('pointermove', e => { const b = e.target.closest?.('.sigbox'); if (b) { const r = b.getBoundingClientRect(); scrub(b, (e.clientX - r.left) / r.width); } });
 document.addEventListener('pointerdown', e => { const b = e.target.closest?.('.sigbox'); if (b) { const r = b.getBoundingClientRect(); scrub(b, (e.clientX - r.left) / r.width); } });
 document.addEventListener('keydown', e => { const b = e.target.closest?.('.sigbox'), k = {ArrowRight: .01, ArrowLeft: -.01}[e.key]; if (b && k) { e.preventDefault(); scrub(b, (+b.dataset.x || 0) + k); } });
-const sayDay = e => { const b = e.target.closest?.('[data-day]'); if (!b) return; const i = b.closest('.leg').style.getPropertyValue('--n'), d = S.cur.data.legs[+i].week.days[b.dataset.day]; $$('.col', b.parentElement).forEach(x => x.classList.toggle('sel', x === b)); $('.say', b.closest('.week')).textContent = dayLine(d); };
+const sayDay = e => { const b = e.target.closest?.('[data-day]'); if (!b) return; const d = S.cur.data.legs[+b.closest('[data-leg]').dataset.leg].week.days[b.dataset.day]; $$('.col', b.parentElement).forEach(x => x.classList.toggle('sel', x === b)); $('.say', b.closest('.week')).textContent = dayLine(d); };
 document.addEventListener('pointerover', sayDay); document.addEventListener('focusin', sayDay);
 
 /* ---------- swapping trains ---------- */
@@ -491,7 +518,8 @@ function setTicket(v) {
 document.addEventListener('click', e => {
   const q = s => e.target.closest?.(s); let b;
   if (b = q('[data-act]')) acts[b.dataset.act](b);
-  else if (b = q('[data-fold]')) { const k = b.dataset.fold, open = !S.cur.open.has(k); S.cur.open[open ? 'add' : 'delete'](k); b.setAttribute('aria-expanded', open); b.nextElementSibling.classList.toggle('open', open); b.nextElementSibling.firstElementChild.inert = !open; }
+  else if (b = q('[data-fold]')) { const k = b.dataset.fold, open = !S.cur.open.has(k); S.cur.open[open ? 'add' : 'delete'](k); b.setAttribute('aria-expanded', open); const box = document.getElementById(b.getAttribute('aria-controls')); if (box) { box.classList.toggle('open', open); box.firstElementChild.inert = !open; } }
+  else if (b = q('[data-tile]')) { const k = b.dataset.tile; S.cur.tile = S.cur.tile === k ? '' : k; $$('[data-tile]').forEach(t => { const on = t.dataset.tile === S.cur.tile, box = t.nextElementSibling; t.setAttribute('aria-expanded', on); box.hidden = !on; box.classList.toggle('pop', on); }); }
   else if (b = q('[data-swap]')) swap(b.dataset.swap, +b.dataset.at);
   else if (b = q('[data-pick]')) pick(sheet.options[b.dataset.pick]);
   else if (b = q('[data-del]')) { const gone = trips.find(t => t.id === b.dataset.del); trips = trips.filter(t => t !== gone); store.set('trips', trips); badge(); const re = () => S.view === 'home' ? drawHome() : drawTrips(); re(); toast('Trip removed', 'Undo', () => { trips.push(gone); store.set('trips', trips); badge(); re(); }); }
