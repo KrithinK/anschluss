@@ -12,7 +12,26 @@ CONTACT="https://your-repo-url" uv run uvicorn app.main:app --port 8000
 Open http://localhost:8000. `CONTACT` is sent to Transitous with each request; their
 [usage policy](https://transitous.org/api/) requires a way to reach you and published source code.
 
+For the "last seven days" charts and crowding notices, run this once (about 2.5 GB of downloads, 5 to 10 minutes):
+
+```bash
+uv run python -m ml.recent
+```
+
+After that the server fetches new days by itself, about 170 MB a day. Set `HISTORY_UPDATE=0` to switch that off.
+
 Tests: `uv run pytest`
+
+## What it shows
+
+- Odds for every change and for arriving on time, then live updates once a minute
+- At every change: arrive with an earlier train, or leave with a later one, with the new odds next to the old
+- The last seven days of each train at the station where you get off
+- When the train is at your platform. If it starts there: the incoming train it is probably made from
+- Which part of the train to board for a short walk, also if the train changes direction on the way
+- Mobile coverage along the route, on a map and over time, for your own network (Telekom, Vodafone, O2, 1&1) or all together
+- A ticket filter: any ticket, DB ticket, or Deutschland-Ticket (regional trains plus the IC and ICE sections open to it)
+- Notices about very busy trains and missing coaches in the last week
 
 ## How it works
 
@@ -20,6 +39,11 @@ Tests: `uv run pytest`
 - `app/predictor.py` turns the two models into probabilities:
   - before the trip: from past delays of that train, line and station
   - during the trip: from the current delay as well
+- `app/history.py` answers "how was this train last week" from `data/recent/`
+- `app/boarding.py` compares the walk to the next train with the platform outline from OpenStreetMap.
+  Maps of 140 busy stations are bundled; others are looked up once, which can take a minute.
+- `app/coverage.py` samples the regulator's 100 m coverage grid along the route. For one network it reads the regulator's own map squares, only those the route passes, and keeps them for 45 days in `data/coverage_tiles/`
+- `app/tickets.py` decides which ticket covers a train. The open IC and ICE sections come from [bahn.de](https://www.bahn.de/service/individuelle-reise/fahrrad/nahverkehrsfreigabe) (December 2026) and change with the timetable
 - `app/main.py` is the web server, `app/static/` the website. Saved trips stay in the browser.
 
 ## Retrain
@@ -30,16 +54,29 @@ Tests: `uv run pytest`
 3. `uv run python -m ml.train tables`, then `trip` and `live`. Adjust `SPLIT` in `ml/train.py` for a new month.
 4. `uv run python -m ml.evaluate` checks the odds on the last week, which training never sees.
 
+## Refresh the bundled maps
+
+- `uv run python -m ml.platforms 150` adds platform maps of busy stations
+- `uv run python -m ml.coverage <zip>` packs a new coverage table (published every quarter, see the file header)
+
 ## Known limits
 
 - Trained on one month (Nov 2026), so no holiday, season or new-timetable effects.
 - Cancellations are shown once announced, but not predicted.
+- Boarding advice assumes a typical train length and that the train stops mid-platform.
+- Incoming trains are inferred from the platform and time, not from an official link.
+- Crowding is only what DB announced for past runs. There is no open source for live seat occupancy.
+- Coverage is what networks report for outdoors. Inside a train it can be weaker.
+- The ticket filter goes by train type and section. It does not know supplements, saver fares bound to one train, or every local exception. Steam and mountain railways are left out.
 - Alerts only work while the page is open. Background push needs HTTPS hosting and a server-side trip store.
 
 ## Data
 
 Past delays: Deutsche Bahn, CC BY 4.0, via [piebro/deutsche-bahn-data](https://github.com/piebro/deutsche-bahn-data).
 Trips and live data: [Transitous sources](https://transitous.org/sources/), OpenStreetMap contributors.
+Platform maps (`models/platforms.json.gz`): © OpenStreetMap contributors, [ODbL](https://opendatacommons.org/licenses/odbl/).
+Mobile coverage (`models/coverage.npz`): © Bundesnetzagentur, as of June 2026; grid © GeoBasis-DE / BKG (2025).
+Map: [OpenFreeMap](https://openfreemap.org). Bundled in `app/static`: [MapLibre GL JS](https://maplibre.org) (BSD), [Archivo](https://github.com/Omnibus-Type/Archivo) (OFL).
 
 ## License
 

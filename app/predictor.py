@@ -107,6 +107,8 @@ class Predictor:
     def rows(self, name, short_name, stops):
         """stops: list of dict(evas, stop_no, when (aware datetime), is_dep)."""
         line, num = line_key(name), train_number(short_name) or ""
+        if line == "IC" and re.fullmatch(r"5\d{4}", num):
+            num = str(int(num) - 50000)  # open to regional tickets, so listed twice: 50185 is IC 185
         cat = m.group(0) if (m := re.match(r"[A-Z]+", line)) else "?"
         route, out = self._hist("route", line=line), []
         for s in stops:

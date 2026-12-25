@@ -7,6 +7,7 @@ import httpx
 
 API = "https://api.transitous.org/api/"
 MODES = "RAIL"  # all rail, incl. S-Bahn
+REGIONAL = "REGIONAL_RAIL,REGIONAL_FAST_RAIL,SUBURBAN"
 
 
 class Upstream(Exception):
@@ -19,6 +20,7 @@ class Transitous:
         self.client = httpx.AsyncClient(base_url=API, timeout=25, headers={"User-Agent": "db-delay-app/0.1" + (f" ({contact})" if contact else "")})
         self.cache: dict = {}
         self.locks: dict = {}
+        self.gate = asyncio.Semaphore(3)  # they answer 429 to bursts
 
     async def _get(self, path, ttl, **params):
         key = (path, tuple(sorted(params.items())))
@@ -28,7 +30,12 @@ class Transitous:
             if hit and time.time() - hit[0] < ttl:
                 return hit
             try:
-                r = await self.client.get(path, params=params)
+                for wait in (1, 2.5, None):
+                    async with self.gate:
+                        r = await self.client.get(path, params=params)
+                    if r.status_code != 429 or wait is None:
+                        break
+                    await asyncio.sleep(wait)
                 r.raise_for_status()
                 hit = (time.time(), r.json())
             except (httpx.HTTPError, ValueError) as e:
@@ -40,8 +47,8 @@ class Transitous:
                 self.locks = {k: v for k, v in self.locks.items() if k in self.cache or v.locked()}
             return hit
 
-    async def plan(self, a, b, when, arrive_by=False, cursor=None):
-        p = dict(fromPlace=a, toPlace=b, time=when, arriveBy=str(arrive_by).lower(), numItineraries=5, transitModes=MODES)
+    async def plan(self, a, b, when, arrive_by=False, cursor=None, modes=MODES, n=5):
+        p = dict(fromPlace=a, toPlace=b, time=when, arriveBy=str(arrive_by).lower(), numItineraries=n, transitModes=modes)
         if cursor:
             p["pageCursor"] = cursor
         return (await self._get("v5/plan", 60, **p))[1]
@@ -49,3 +56,17 @@ class Transitous:
     async def trip(self, trip_id):
         """Returns (fetched_at, trip). Their feeds refresh about once a minute."""
         return await self._get("v5/trip", 45, tripId=trip_id)
+
+    async def walk(self, a, b):
+        """Walking route between two platforms: (minutes, metres, steps) or None."""
+        p = dict(fromPlace=a, toPlace=b, directModes="WALK", transitModes="", maxDirectTime=1800, detailedLegs="true")
+        r = (await self._get("v5/plan", 86400, **p))[1]
+        for it in r.get("direct", []):
+            leg = it["legs"][0]
+            return leg["duration"] / 60, leg.get("distance", 0), leg.get("steps", [])
+        return None
+
+    async def board(self, stop, when, arrivals, n=40):
+        """Trains arriving at (or leaving from) a station before the given time."""
+        p = dict(stopId=stop, time=when, n=n, arriveBy=str(arrivals).lower(), direction="EARLIER", radius=200, mode="RAIL")
+        return (await self._get("v5/stoptimes", 60, **p))[1].get("stopTimes", [])

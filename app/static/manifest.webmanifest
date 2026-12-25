@@ -1,1 +1,1 @@
-{"name":"Anschluss","short_name":"Anschluss","start_url":"/","display":"standalone","background_color":"#f4f5f2","theme_color":"#0b5d4b","icons":[{"src":"icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]}
+{"name":"Anschluss","short_name":"Anschluss","description":"Connection odds and live tracking for German trains","start_url":"/","display":"standalone","background_color":"#ffcf0a","theme_color":"#ffcf0a","icons":[{"src":"icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}],"shortcuts":[{"name":"My trips","url":"/#/trips"}]}

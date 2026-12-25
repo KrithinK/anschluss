@@ -4,35 +4,35 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffcf0a">
 <title>Anschluss</title>
-<meta name="description" content="Delay odds and live tracking for train trips in Germany">
+<meta name="description" content="See how likely you are to catch each connection on German trains, then follow the trip live">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
+<script>try{const t=JSON.parse(localStorage.getItem('theme'));if(t)document.documentElement.dataset.theme=t}catch{}</script>
 </head>
-<body>
-<header><h1>Anschluss</h1><nav>
-<button id="tab-search" aria-current="page">Search</button><button id="tab-trips">My trips</button></nav></header>
-<main>
-<section id="view-search">
-  <form id="form" autocomplete="off">
-    <div class="places">
-      <label>From<input id="from" name="from" required placeholder="Station" role="combobox" aria-expanded="false" aria-controls="list-from"></label><ul class="list" id="list-from" role="listbox" hidden></ul>
-      <label>To<input id="to" name="to" required placeholder="Station" role="combobox" aria-expanded="false" aria-controls="list-to"></label><ul class="list" id="list-to" role="listbox" hidden></ul>
-      <button type="button" id="swap" aria-label="Swap stations">⇅</button>
-    </div>
-    <div class="when"><label>Time<input type="datetime-local" id="when"></label>
-      <label>That is my<select id="arrive"><option value="false">departure</option><option value="true">arrival</option></select></label></div>
-    <button class="primary">Find trips</button>
-  </form>
-  <div id="results" aria-live="polite"></div>
-</section>
-<section id="view-trips" hidden><div id="trips"></div></section>
-<section id="view-live" hidden><div id="live"></div></section>
-</main>
-<footer>Odds are estimates, not promises. Always check the station boards.
-Trips and live data: <a href="https://transitous.org/sources/">Transitous</a>, © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>.
-Past delays: Deutsche Bahn (CC BY 4.0) via <a href="https://github.com/piebro/deutsche-bahn-data">deutsche-bahn-data</a>. Not affiliated with Deutsche Bahn.</footer>
+<body data-view="home">
+<div class="poster" id="poster">
+  <header class="bar">
+    <a class="brand" href="#/"><svg viewBox="0 0 34 24" aria-hidden="true"><path d="M2 6h12l12 12h6M2 18h8"/></svg>Anschluss</a>
+    <nav><a href="#/" data-nav="home">Search</a><a href="#/trips" data-nav="trips">My trips<b id="count" hidden></b></a>
+    <button id="theme" class="icon" aria-label="Switch between light and dark"></button></nav>
+  </header>
+  <div id="head"></div>
+</div>
+<main id="main" tabindex="-1"></main>
+<aside id="mapbox" hidden>
+  <div id="map"><button class="btn" id="showmap">Show the map</button></div>
+  <div id="signal"></div>
+</aside>
+<footer>
+  <p>Odds are estimates, not promises. Always check the station boards. Mobile coverage is what the networks report for outdoors; inside a train it can be weaker. The ticket filter is a guide, so check your ticket’s own rules. Boarding tips and incoming trains are estimates too.</p>
+  <p>Trips and live data: <a href="https://transitous.org/sources/">Transitous</a>. Platforms and map: © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, <a href="https://openfreemap.org">OpenFreeMap</a>. Mobile coverage: © <a href="https://www.bundesnetzagentur.de">Bundesnetzagentur</a>. Past delays: Deutsche Bahn (CC BY 4.0) via <a href="https://github.com/piebro/deutsche-bahn-data">deutsche-bahn-data</a>. Not affiliated with Deutsche Bahn. <a href="https://github.com/KrithinK/anschluss">Source code</a></p>
+</footer>
+<dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
 <script src="app.js" type="module"></script>
 </body>
 </html>
