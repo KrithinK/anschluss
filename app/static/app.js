@@ -1,4 +1,4 @@
-import {left, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalText, levels, NETS, WHY, plat} from './parts.js';
+import {left, between, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalText, levels, NETS, WHY, plat} from './parts.js';
 import {drawMap, recolour, moveTrain, probeAt, closeMap, hasMap} from './map.js';
 
 const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -259,6 +259,16 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 const follow = () => moveTrain((S.cur.data?.legs ?? []).map((l, i) => l.cancelled ? null : trainSpot(l, S.cur.extra.route?.[i])).find(Boolean));
 const stage = d => d.legs.map(l => [l.from, l.to].filter(s => ms(s.real || s.sched) <= Date.now()).length).join();
 const along = l => { const a = ms(l.from.real || l.from.sched), b = ms(l.to.real || l.to.sched); return Math.max(0, Math.min(1, (Date.now() - a) / Math.max(1, b - a))); };
+/* The train on the line beside the text. With the list of stops open, every stop gets a mark and the train is between the right two */
+function place(e, l) {
+  const wire = $('.wire', e), rows = $$('.fold.open .mids li', e), w = between(l), top = wire.parentElement.getBoundingClientRect().top + wire.offsetTop, tall = Math.max(1, wire.offsetHeight);
+  if (wire.children.length !== rows.length) wire.replaceChildren(...rows.map(() => document.createElement('b')));
+  const ys = [0, ...rows.map(r => { const c = $('.clock', r).firstElementChild.getBoundingClientRect(); return (c.top + c.height / 2 - top) / tall; }), 1];
+  rows.forEach((r, k) => { wire.children[k].style.top = `${ys[k + 1] * 100}%`; wire.children[k].className = r.className; });
+  e.style.setProperty('--at', rows.length && w ? ys[w.a] + (ys[w.b] - ys[w.a]) * w.part : along(l));
+}
+const placeAll = () => { if (S.cur?.data) $$('#main .leg').forEach((e, i) => place(e, S.cur.data.legs[i])); };
+const sizes = new ResizeObserver(placeAll);  // opening and closing the folds moves the stops
 /* The stop it is at or heading for, estimated for this very moment */
 function enRoute(l) {
   const w = l.live && !l.cancelled ? whereabouts(l) : null; if (!w) return '';
@@ -270,10 +280,11 @@ setInterval(() => {
   if (stage(c.data) !== c.stage) drawTrip(); else {
     headline();
     $$('#main .leg').forEach((e, i) => {
-      const l = c.data.legs[i], go = $('.go', e), text = enRoute(l); e.style.setProperty('--at', along(l));
+      const l = c.data.legs[i], go = $('.go', e), text = enRoute(l);
       if (go && go.dataset.now !== text) { go.dataset.now = text; go.innerHTML = text; }
       $$('.mids li', e).forEach((x, k) => { const s = l.stops[k + 1]; x.classList.toggle('done', !!l.live && ms(s.dep.real || s.arr.real) <= Date.now()); });
     });
+    placeAll();
   }
   follow();
 }, 1000);
@@ -382,6 +393,7 @@ function drawTrip() {
     <p class="stamp"><button class="icon" id="now" data-act="refresh" aria-label="Refresh">${icon('refresh')}</button><span>${d.now ? `${c.failed ? '<b class="badt">No connection.</b> Estimated from the live data of' : 'Live data from'} ${new Date(Math.min(...d.legs.map(l => l.fetched ?? d.now)) * 1000).toLocaleTimeString('de-DE')}. ${c.failed ? 'Trying again every 20 seconds.' : 'Updates every minute, estimated in between.'}` : c.failed ? '<b class="badt">Update failed.</b> Trying again every 20 seconds.' : 'Getting live data…'}</span></p>`;
   if (!first && !still.matches) $$('#main [data-v]').forEach((e, i) => { if (prev[i] && prev[i] !== e.dataset.v) e.animate([{translate: '0 -60%', opacity: 0}, {translate: '0 0', opacity: 1}], {duration: 420, easing: 'cubic-bezier(.2,.9,.2,1)'}); });
   if (focus) $(`[data-fold="${focus}"]`)?.focus({preventScroll: true});
+  sizes.disconnect(); $$('#main .ride').forEach(r => sizes.observe(r)); placeAll();
   c.first = false;
 }
 

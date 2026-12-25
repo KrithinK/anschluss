@@ -52,16 +52,22 @@ export const plat = s => s.track || s.usual?.track;
 export const track = s => !s.track ? s.usual ? `<span class="track usual" title="${s.usual.plan ? 'Planned platform' : `Platform on ${s.usual.n} of the last ${s.usual.of} runs`}">${s.usual.plan ? 'Platform' : 'Usually platform'} ${esc(s.usual.track)}</span>` : '' : s.schedTrack && s.schedTrack !== s.track ? `<span class="track moved">Platform ${esc(s.track)} <s>${esc(s.schedTrack)}</s></span>` : `<span class="track">Platform ${esc(s.track)}</span>`;
 
 const due = s => ms(s.dep.real || s.dep.sched || s.arr.real || s.arr.sched);
-/* Where a train should be at a moment, going by its latest known times: at a stop, or on the way to the next one */
-export function whereabouts(l, now = Date.now()) {
-  const st = (l.stops || []).filter(s => !s.cancelled);
-  if (st.length < 2 || now < due(st[0])) return null;
-  for (let i = 1; i < st.length; i++) {
-    const arr = ms(st[i].arr.real || st[i].arr.sched || st[i].dep.real);
-    if (now < arr) return {next: st[i], arr};
-    if (i < st.length - 1 && now < due(st[i])) return {at: st[i], dep: due(st[i])};
+const comes = s => ms(s.arr.real || s.arr.sched || s.dep.real);
+/* Between which two stops a train should be, going by its latest known times, and how far along (a = b while it stops) */
+export function between(l, now = Date.now()) {
+  const st = l?.stops || [], end = st.length - 1;
+  if (end < 1 || now < due(st[0])) return null;
+  for (let a = 0, b = 1; b <= end; b++) {
+    if (st[b].cancelled) continue;
+    if (now < comes(st[b])) return {a, b, part: Math.max(0, now - due(st[a])) / Math.max(1, comes(st[b]) - due(st[a]))};
+    if (b < end && now < due(st[b])) return {a: b, b, part: 0};
+    a = b;
   }
   return null;
+}
+export function whereabouts(l, now = Date.now()) {
+  const w = between(l, now), s = w && l.stops[w.b];
+  return !w ? null : w.a === w.b ? {at: s, dep: due(s)} : {next: s, arr: comes(s)};
 }
 /* The same as a point on the route line: from station to station, standing still while it stops */
 const lines = new WeakMap();
