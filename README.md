@@ -60,7 +60,7 @@ The first start unpacks the bundled tables into `data/cache/` (about 450 MB) and
 ## What it shows
 
 - Search by station, in German or English and with typing mistakes, or by address from door to door
-- Odds for every change and for arriving on time, then live updates once a minute
+- With changes: the odds to catch them. Direct trains: how late you will probably arrive. Then live updates once a minute, estimated in between
 - At every change: arrive with an earlier train, or leave with a later one, with the new odds next to the old
 - The last seven days of each train at the station where you get off
 - The platform. If none is announced yet, the one this train usually has

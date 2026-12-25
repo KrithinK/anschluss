@@ -1,4 +1,4 @@
-import {left, between, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalText, levels, NETS, WHY, plat} from './parts.js';
+import {left, between, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, verdict, versus, arrival, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalText, levels, NETS, WHY, plat} from './parts.js';
 import {drawMap, recolour, moveTrain, probeAt, closeMap, hasMap} from './map.js';
 
 const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -167,15 +167,15 @@ function drawResults() {
   if (!S.query) return go('#/');
   const w = S.query.get('when');
   $('#head').innerHTML = `<div class="mini-head"><a class="icon" href="#/" aria-label="Change the search">${icon('back')}</a><div><h1>${esc(S.names[0])} <span class="to">${icon('later')}</span> ${esc(S.names[1])}</h1><p>${S.query.get('arrive') === 'true' ? 'Arrive by' : 'Leave'} ${w ? `${day(w)}, ${w.slice(11, 16)}` : 'now'}</p></div></div>${S.loading ? '<div class="busy" role="progressbar" aria-label="Looking for trains"><i></i></div>' : ''}`;
-  const list = [...S.found].sort(S.sort === 'safe' ? (a, b) => odds(b).p - odds(a).p || byTime(a, b) : S.sort === 'fast' ? (a, b) => length(a) - length(b) || byTime(a, b) : byTime);
-  const best = list.length > 2 ? Math.max(...list.map(t => odds(t).p)) : 2, fast = list.length > 2 ? Math.min(...list.map(length)) : 0;
+  const list = [...S.found].sort(S.sort === 'safe' ? (a, b) => odds(b).rank - odds(a).rank || byTime(a, b) : S.sort === 'fast' ? (a, b) => length(a) - length(b) || byTime(a, b) : byTime);
+  const best = list.length > 2 ? Math.max(...list.map(t => odds(t).rank)) : 2, fast = list.length > 2 ? Math.min(...list.map(length)) : 0;
   const fresh = !$('.results');
   $('#main').innerHTML = `<div class="results ${fresh ? 'fresh' : ''}">
     <div class="mine">${ticketPick()}${mine.ticket === 'any' ? '' : `<p class="fine">${ticketSay()}</p>`}</div>
     ${S.found.length > 1 ? `<fieldset class="seg small"><legend class="hide">Sort by</legend>${[['time', 'By time'], ['safe', 'Safest first'], ['fast', 'Fastest first']].map(([v, t]) => `<label><input type="radio" name="sort" value="${v}" ${S.sort === v ? 'checked' : ''}><span>${t}</span></label>`).join('')}</fieldset>` : ''}
     ${S.error ? `<p class="note" role="alert">${esc(S.error)} <button class="link" data-act="again">Try again</button></p>` : ''}
     ${S.previous && S.found.length && S.sort === 'time' ? '<button class="btn quiet more" data-act="previous">Earlier trains</button>' : ''}
-    ${list.map((t, i) => card(t, i, [odds(t).p === best && 'Best odds', length(t) === fast && 'Fastest'].filter(Boolean))).join('')}
+    ${list.map((t, i) => card(t, i, [odds(t).rank === best && 'Safest', length(t) === fast && 'Fastest'].filter(Boolean))).join('')}
     ${S.loading && !S.found.length ? '<div class="ghost"></div><div class="ghost"></div><div class="ghost"></div>' : ''}
     ${!S.loading && !S.error && !S.found.length ? `<p class="note">${mine.ticket === 'any' ? 'No trains found for this time. Try another time.' : `No trains found that a ${TICKETS[mine.ticket]} covers. <button class="link" data-act="anyticket">Show all trains</button>`}</p>${S.next ? '<button class="btn quiet more" data-act="next">Look later</button>' : ''}` : ''}
     ${S.next && S.found.length && S.sort === 'time' ? '<button class="btn quiet more" data-act="next">Later trains</button>' : ''}</div>`;
@@ -185,9 +185,9 @@ function card(t, i, tags) {
   const a = t.legs[0], b = t.legs.at(-1), o = odds(t), n = t.legs.length - 1, k = 'c' + keyOf(t.legs).replace(/[^a-z0-9]/gi, '').slice(-60);
   const crowd = t.legs.reduce((s, l) => Math.max(s, l.week?.busy ?? 0), 0);
   return `<a class="card trip" href="#/trip/${pack(t.legs.map(slim))}" data-found="${S.found.indexOf(t)}" style="--n:${i};view-transition-name:${k}">
-    <div class="top"><div class="times">${clock(a.from, 'big')}<i></i>${clock(b.to, 'big')}</div>${ring(o.p)}</div>
+    <div class="top"><div class="times">${clock(a.from, 'big')}<i></i>${clock(b.to, 'big')}</div>${verdict(o)}</div>
     ${strip(t)}
-    <div class="sub"><span>${mins(a.from.sched, Date.now()) > 0 && mins(a.from.sched, Date.now()) < 90 ? `in ${left(a.from.real)} min` : day(a.from.sched)}, ${span(length(t))}, ${n ? `${n} change${n > 1 ? 's' : ''}` : 'direct'}${plat(a.from) ? `, ${a.from.track || a.from.usual.plan ? '' : 'usually '}platform ${esc(plat(a.from))}` : ''}${a.walk || b.after ? `, plus ${a.walk + (b.after || 0)} min walk` : ''}</span><span class="${tone(o.p)}t">${esc(o.say)}</span></div>
+    <div class="sub"><span>${mins(a.from.sched, Date.now()) > 0 && mins(a.from.sched, Date.now()) < 90 ? `in ${left(a.from.real)} min` : day(a.from.sched)}, ${span(length(t))}, ${n ? `${n} change${n > 1 ? 's' : ''}` : 'direct'}${plat(a.from) ? `, ${a.from.track || a.from.usual.plan ? '' : 'usually '}platform ${esc(plat(a.from))}` : ''}${a.walk || b.after ? `, plus ${a.walk + (b.after || 0)} min walk` : ''}</span><span class="${o.tone}t">${esc(o.say)}</span></div>
     ${tags.length || a.startsHere || crowd ? `<div class="tags">${tags.map(x => `<b>${x}</b>`).join('')}${a.startsHere ? '<span>First train starts here</span>' : ''}${crowd ? `<span>${icon('people')}Busy on ${crowd} of 7 days</span>` : ''}</div>` : ''}</a>`;
 }
 
@@ -195,7 +195,7 @@ function card(t, i, tags) {
 function savedCard(t) {
   const a = t.legs[0].from, b = t.legs.at(-1).to, last = store.get('snap:' + t.id, null), wait = left(a.sched), over = ms(b.sched) < Date.now() - 36e5;
   const d = last && last.legs.length === t.legs.length ? last : {legs: t.legs.map((l, i) => ({...l, from: {...l.from, real: l.from.sched}, to: {...l.to, real: l.to.sched}}))};
-  return `<article class="card saved ${over ? 'over' : ''}"><a href="#/trip/${pack(t.legs)}"><div class="top"><div><h3>${esc(a.name)} ${icon('later')} ${esc(b.name)}</h3><p>${day(a.sched)}, ${fmt(a.sched)} – ${fmt(b.sched)}${wait > 0 && wait < 1440 ? `. Leaves in ${span(wait)}` : wait <= 0 && !over ? '. Under way' : ''}</p></div>${last && !over ? ring(odds(last).p) : ''}</div>${strip(d, Date.now())}</a>
+  return `<article class="card saved ${over ? 'over' : ''}"><a href="#/trip/${pack(t.legs)}"><div class="top"><div><h3>${esc(a.name)} ${icon('later')} ${esc(b.name)}</h3><p>${day(a.sched)}, ${fmt(a.sched)} – ${fmt(b.sched)}${wait > 0 && wait < 1440 ? `. Leaves in ${span(wait)}` : wait <= 0 && !over ? '. Under way' : ''}</p></div>${last && !over ? verdict(odds(last)) : ''}</div>${strip(d, Date.now())}</a>
     <button class="icon bin" data-del="${t.id}" aria-label="Remove this trip">${icon('bin')}</button></article>`;
 }
 function drawTrips() {
@@ -362,7 +362,7 @@ function leg(l, i, d) {
       ${l.rail ? crowd(w, l) : '<p class="fine">For buses, trams and the U-Bahn we have no delay history, so the odds assume they run on time.</p>'}
       ${r ? r.abroad > .5 ? fact('signal', signalText(r)) : fold('sig' + i, 'signal', S.cur.asking ? `Checking ${mine.network ? esc(NETS[mine.network]) : 'all networks'}…` : signalText(r), '', networkPick(i) + `<div class="${S.cur.asking ? 'asking' : ''}">${signal(r, i)}${legend(r)}</div>`) : x.route ? '' : wait('signal', 'Checking mobile coverage…')}
       ${mids.length ? fold('stops' + i, 'stops', `${mids.length} stop${mids.length > 1 ? 's' : ''} on the way, ${span(mins(l.to.real || l.to.sched, l.from.real || l.from.sched))}`, '', `<ol class="mids">${mids.map(s => `<li class="${s.passed ? 'done' : ''}"><div class="when">${[['arr', s.arr], ['dep', s.dep]].map(([k, t]) => t.sched || t.real ? `<p><small>${k}</small>${clock({...t, cancelled: s.cancelled})}</p>` : '').join('')}</div><div class="where-at"><span>${esc(s.name)}</span>${track(s.dep) || (l.rail ? '<small>Platform not known</small>' : '')}</div></li>`).join('')}</ol>`) : ''}
-      ${l.rail && !l.cancelled && !gone ? `<p class="fine">${pct(l.arrRisk.late6)}% chance to arrive 6 min late or more. In 9 of 10 cases it is at most ${l.arrRisk.p90} min late.${l.known === false ? ' There is little history for this train, so this is a rough guess.' : ''}</p>` : ''}
+      ${l.rail && !l.cancelled && !gone && (d.legs.length > 1 || l.known === false) ? `<p class="fine">${d.legs.length > 1 ? `${pct(l.arrRisk.late6)}% chance to arrive 6 min late or more. In 9 of 10 cases it is at most ${l.arrRisk.p90} min late. ` : ''}${l.known === false ? 'There is little history for this train, so its delay is a rough guess.' : ''}</p>` : ''}
     </div></div>
     <div class="stop end">${clock(l.to)}<h3>${esc(l.to.name)}</h3>${track(l.to)}</div></li>`;
 }
@@ -376,14 +376,14 @@ function change(l, i, d) {
 function drawTrip() {
   const c = S.cur, d = c.data; if (!d) return;
   const o = odds(d), a = d.legs[0].from, b = d.legs.at(-1).to, focus = document.activeElement?.dataset?.fold, eta = t => ms(b.sched) + Math.max(t, 0) * 6e4, over = ms(b.real || b.sched) < Date.now(), n = d.legs.length;
-  // Under way there is one arrival time for the whole page: the live one. The odds then say how much later it could get.
-  const live = !over && d.legs.at(-1).live && ms(a.real || a.sched) <= Date.now(), latest = Math.max(ms(b.real || b.sched), eta(d.arrival.p90));
+  // Once there is a live delay, the whole page uses that one arrival time. The odds then say how much later it could get.
+  const end = arrival(d), live = !over && end.live, latest = eta(end.worst);
   c.stage = stage(d);
   const first = c.first, prev = first ? {} : Object.fromEntries($$('#main [data-v]').map((e, i) => [i, e.dataset.v]));
   $('#head').innerHTML = `<div class="trip-head ${first ? 'fresh' : ''}"><div class="mini-head"><a class="icon" href="${S.query ? '#/results' : c.id ? '#/trips' : '#/'}" aria-label="Back">${icon('back')}</a><p>${esc(a.name)} ${icon('later')} ${esc(b.name)}<br><span>${day(a.sched)}, planned ${fmt(a.sched)} – ${fmt(b.sched)}</span></p></div>
-    <div class="lead"><div><h1 id="phase"></h1><p id="phase2"></p></div><div class="oddsbox">${ring(o.p, 'big')}<span>${esc(o.say)}<small>${esc(o.what)}</small></span></div></div>
+    <div class="lead"><div><h1 id="phase"></h1><p id="phase2"></p></div><div class="oddsbox">${verdict(o, 'big')}<span>${esc(o.say)}<small>${esc(o.what)}</small></span></div></div>
     <div id="bigstrip"></div>
-    <dl><div><dt>${over ? 'Arrival' : live ? 'Expected arrival' : 'Likely arrival'}</dt><dd>${fmt(over || live ? b.real || b.sched : eta(d.arrival.median))}</dd></div><div><dt>9 in 10 chance by</dt><dd>${over ? '–' : fmt(latest)}</dd></div><div><dt>Trip time</dt><dd>${span(mins(b.real || b.sched, a.real || a.sched))}</dd></div></dl></div>`;
+    <dl><div><dt>${over ? 'Arrival' : live ? 'Expected arrival' : 'Likely arrival'}</dt><dd>${fmt(over || live ? b.real || b.sched : eta(d.arrival.median))}</dd></div>${over ? '' : `<div><dt>9 in 10 chance by</dt><dd>${fmt(latest)}</dd></div>`}<div><dt>Trip time</dt><dd>${span(mins(b.real || b.sched, a.real || a.sched))}</dd></div></dl></div>`;
   headline();
   $('#main').innerHTML = `<div class="tools"><button class="btn ${c.id ? 'on' : 'main'}" data-act="follow">${icon('star')}<span>${c.id ? 'Following' : 'Follow this trip'}</span></button>
       <button class="btn" data-act="share">${icon('share')}Share</button><button class="btn" data-act="calendar">${icon('cal')}Calendar</button>
@@ -429,9 +429,9 @@ async function swap(dir, at) {
   sheet.showModal();
   let d; try { d = await api('/api/swap', {legs: c.legs, at, dir, ticket: mine.ticket}); } catch (e) { if (sheet.open) $('.opts', sheet).innerHTML = `<p class="note" role="alert">${esc(e.message)}</p>`; return; }
   if (!sheet.open || S.cur !== c || $('#sheet-title').textContent !== title) return;
-  const was = c.data ? odds(c.data).p : null;
+  const was = c.data ? odds(c.data) : null;
   $('.opts', sheet).innerHTML = d.options.map((t, i) => { const part = t.legs.slice(...t.changed), o = odds(t), shift = [t.earlier && `Leaves ${span(Math.abs(t.earlier))} ${t.earlier > 0 ? 'earlier' : 'later'}`, t.later ? `arrives ${span(Math.abs(t.later))} ${t.later > 0 ? 'later' : 'earlier'}` : 'same arrival'].filter(Boolean).join(', ');
-    return `<button class="opt" data-pick="${i}" style="--n:${i}"><span class="times">${clock(part[0].from, 'big')}<i></i>${clock(part.at(-1).to, 'big')}</span><span class="names">${part.map(l => esc(short(l.name))).join(`, then `)}</span><span class="shift">${shift[0].toUpperCase() + shift.slice(1)}</span>${ring(o.p)}<span class="cmp">${was == null || Math.round(o.p * 100) === Math.round(was * 100) ? 'Same odds' : `${o.p > was ? 'Up' : 'Down'} from ${pct(was)}%`}</span></button>`; }).join('')
+    return `<button class="opt" data-pick="${i}" style="--n:${i}"><span class="times">${clock(part[0].from, 'big')}<i></i>${clock(part.at(-1).to, 'big')}</span><span class="names">${part.map(l => esc(short(l.name))).join(`, then `)}</span><span class="shift">${shift[0].toUpperCase() + shift.slice(1)}</span>${verdict(o)}<span class="cmp">${versus(o, was)}</span></button>`; }).join('')
     || `<p class="note">No ${dir} trains found on this part${mine.ticket === 'any' ? '' : ` that your ${TICKETS[mine.ticket]} covers`}.</p>`;
   sheet.options = d.options;
 }

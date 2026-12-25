@@ -27,12 +27,30 @@ export const icon = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">
 
 /* Odds as a ring that fills up */
 export const ring = (p, size = '') => `<span class="ring ${tone(p)} ${size}" style="--p:${p}"><svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="19"/><circle class="v" cx="22" cy="22" r="19" pathLength="1"/></svg><b>${pct(p)}<small>%</small></b></span>`;
-/* The one number for a whole trip: all changes work, or for a direct train: on time */
+const signed = m => `${m > 0 ? '+' : ''}${m}`;
+/* The odds as a picture: a ring for the chance to catch the changes, minutes for a direct train */
+export const verdict = (o, size = '') => o.off ? `<span class="lag bad ${size}">${icon('x')}</span>` : o.late == null ? ring(o.p, size) : `<span class="lag ${o.tone} ${size}"><b>${signed(o.late)}</b><small>min</small></span>`;
+/* One trip next to the one you have now */
+export const versus = (o, was) => !was ? '' : o.late != null && was.late != null ? o.late === was.late ? 'Same delay' : `now ${signed(was.late)} min` : o.late != null ? 'Direct, nothing to miss' : was.late != null ? 'Now direct'
+  : Math.round(o.p * 100) === Math.round(was.p * 100) ? 'Same odds' : `${o.p > was.p ? 'Up' : 'Down'} from ${pct(was.p)}%`;
+/* How late a trip arrives: the live figure once there is one, before that the most likely one. `worst` holds in 9 of 10 cases */
+export function arrival(t, now = Date.now()) {
+  const l = t.legs.at(-1), at = s => ms(s.real || s.sched), over = !!l.live && at(l.to) <= now, under = !!l.live && at(t.legs[0].from) <= now;
+  const live = over || under || l.to.delay > 0, late = live ? l.to.delay : Math.max(0, t.arrival.median);
+  return {over, under, live, late, worst: Math.max(late, t.arrival.p90)};
+}
+/* The one thing to know about a trip. With changes: the chance to catch them all. A direct train has nothing to miss, so: how late it arrives.
+   `rank` sorts both kinds together: a sure trip first, then the more punctual one */
 export function odds(t) {
-  const n = t.legs.length - 1;
-  if (t.ok === 0) { const off = t.legs.some(l => l.cancelled); return {p: 0, say: off ? 'A train is cancelled' : 'A change does not work', what: 'Pick another train below'}; }
-  if (!n) { const p = 1 - t.arrival.late6; return {p, say: {good: 'Likely on time', mid: 'May be late', bad: 'Probably late'}[tone(p)], what: 'chance to be under 6 min late'}; }
-  return {p: t.ok, say: {good: n > 1 ? 'Changes look safe' : 'Change looks safe', mid: n > 1 ? 'Changes could be tight' : 'Change could be tight', bad: n > 1 ? 'Changes are risky' : 'Change is risky'}[tone(t.ok)], what: n > 1 ? `chance to catch all ${n} changes` : 'chance to catch it'};
+  const n = t.legs.length - 1, a = arrival(t), rank = (n ? t.ok : 1) - a.late / 1000;
+  if (t.ok === 0) { const off = t.legs.some(l => l.cancelled); return {p: 0, off: off && !n, rank: -1, tone: 'bad', say: off ? n ? 'A train is cancelled' : 'This train is cancelled' : 'A change does not work', what: 'Pick another train below'}; }
+  if (!n) {
+    const m = a.late, step = m <= 0 ? 0 : m < 6 ? 1 : m < 15 ? 2 : 3, known = t.legs[0].rail || a.live;
+    if (a.over) return {late: m, rank, tone: lateTone(m), say: m > 0 ? 'Arrived late' : 'Arrived on time', what: `planned for ${fmt(t.legs[0].to.sched)}`};
+    return {late: m, rank, tone: lateTone(m), say: !known ? 'By the timetable' : (a.live ? ['On time', 'A little late', 'Running late', 'Running very late'] : ['Likely on time', 'Likely a little late', 'Likely late', 'Likely very late'])[step],
+      what: !known ? 'no past delays known for this' : a.worst > m ? `9 in 10 chance of ${a.worst} min or less` : 'unlikely to get any later'};
+  }
+  return {p: t.ok, rank, tone: tone(t.ok), say: {good: n > 1 ? 'Changes look safe' : 'Change looks safe', mid: n > 1 ? 'Changes could be tight' : 'Change could be tight', bad: n > 1 ? 'Changes are risky' : 'Change is risky'}[tone(t.ok)], what: n > 1 ? `chance to catch all ${n} changes` : 'chance to catch it'};
 }
 
 /* A trip drawn to scale: trains as bars, changes as gaps with a coloured dot */
