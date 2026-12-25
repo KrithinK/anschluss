@@ -1,4 +1,4 @@
-import {esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalText, levels, NETS} from './parts.js';
+import {esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalText, levels, NETS, WHY, plat} from './parts.js';
 import {drawMap, recolour, moveTrain, probeAt, closeMap, hasMap} from './map.js';
 
 const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -30,11 +30,11 @@ const networkPick = key => choice('network', 'network' + key, 'My mobile network
 const ticketSay = () => ({db: 'Leaves out FlixTrain and other companies with their own tickets.', d: 'Regional trains, plus the few IC and ICE sections open to it.'})[mine.ticket] ?? '';
 
 /* ---------- moving between screens ---------- */
-const slim = l => { const s = x => ({name: x.name, lat: x.lat, lon: x.lon, stopId: x.stopId, sched: x.sched}); return {tripId: l.tripId, name: l.name, short: l.short, rail: l.rail, walk: l.walk, from: s(l.from), to: s(l.to)}; };
+const slim = l => { const s = x => ({name: x.name, lat: x.lat, lon: x.lon, stopId: x.stopId, sched: x.sched}); return {tripId: l.tripId, name: l.name, short: l.short, rail: l.rail, walk: l.walk, after: l.after || 0, from: s(l.from), to: s(l.to)}; };
 const pack = legs => { const s = x => [x.name, +x.lat.toFixed(5), +x.lon.toFixed(5), x.stopId, x.sched];
-  return btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(legs.map(l => [l.tripId, l.name, l.short, l.rail ? 1 : 0, l.walk, s(l.from), s(l.to)]))))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', ''); };
+  return btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(legs.map(l => [l.tripId, l.name, l.short, l.rail ? 1 : 0, l.walk, s(l.from), s(l.to), l.after || 0]))))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', ''); };
 const unpack = t => { const s = x => ({name: String(x[0]), lat: +x[1], lon: +x[2], stopId: x[3], sched: String(x[4])});
-  return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(t.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0)))).map(l => ({tripId: String(l[0]), name: String(l[1]), short: String(l[2]), rail: !!l[3], walk: +l[4], from: s(l[5]), to: s(l[6])})); };
+  return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(t.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0)))).map(l => ({tripId: String(l[0]), name: String(l[1]), short: String(l[2]), rail: !!l[3], walk: +l[4], from: s(l[5]), to: s(l[6]), after: +l[7] || 0})); };
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
 const keyOf = legs => legs.map(l => l.short + l.from.sched).join('|');
 
@@ -67,7 +67,7 @@ const berlinNow = (add = 0) => new Date(Date.now() + add).toLocaleString('sv-SE'
 
 const form = () => `<form id="form" autocomplete="off" class="ticket">
   <div class="route">
-    ${['from', 'to'].map(id => `<div class="field ${id}"><label for="${id}">${id === 'from' ? 'From' : 'To'}</label><input id="${id}" placeholder="Station" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="list-${id}" value="${esc(picked[id]?.name)}" enterkeyhint="${id === 'from' ? 'next' : 'search'}">
+    ${['from', 'to'].map(id => `<div class="field ${id}"><label for="${id}">${id === 'from' ? 'From' : 'To'}</label><input id="${id}" placeholder="Station or address" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="list-${id}" value="${esc(picked[id]?.name)}" enterkeyhint="${id === 'from' ? 'next' : 'search'}">
       ${id === 'from' ? `<button type="button" class="icon" id="near" aria-label="Use the station nearest to me">${icon('pin')}</button>` : ''}<ul class="list" id="list-${id}" role="listbox" hidden></ul></div>`).join('')}
     <button type="button" id="swap" class="icon" aria-label="Swap the two stations">${icon('swap')}</button><i class="rail" aria-hidden="true"></i>
   </div>
@@ -103,38 +103,42 @@ function wireForm() {
   $('#form').onsubmit = async e => {
     e.preventDefault(); $('#formerr').textContent = '';
     for (const id of ['from', 'to']) if (!picked[id] && $('#' + id).value.trim().length > 1) {
-      const [hit] = await api('/api/stations?q=' + encodeURIComponent($('#' + id).value.trim())).catch(() => []);
+      const typed = encodeURIComponent($('#' + id).value.trim()), [hit] = await api('/api/stations?q=' + typed).then(h => h.length ? h : api('/api/places?q=' + typed)).catch(() => []);
       if (hit) { picked[id] = hit; $('#' + id).value = hit.name; }
     }
-    if (!picked.from || !picked.to) return $('#formerr').textContent = 'Pick both stations from the list.';
-    if (picked.from.id === picked.to.id) return $('#formerr').textContent = 'Start and destination are the same station.';
+    if (!picked.from || !picked.to) return $('#formerr').textContent = 'Pick both places from the list.';
+    if (picked.from.id === picked.to.id) return $('#formerr').textContent = 'Start and destination are the same.';
     search();
   };
 }
 function picker(id) {
   const input = $('#' + id), list = $('#list-' + id);
-  let hits = [], at = -1, wait, seq = 0;
+  let hits = [], spots = [], at = -1, wait, later, seq = 0;
+  const all = () => [...hits, ...spots];
   const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); at = -1; };
   const choose = s => { picked[id] = s; input.value = s.name; close(); if (id === 'from' && !picked.to) $('#to').focus(); };
   const mark = (name, q) => { const i = name.toLowerCase().indexOf(q.toLowerCase()); return i < 0 ? esc(name) : esc(name.slice(0, i)) + `<b>${esc(name.slice(i, i + q.length))}</b>` + esc(name.slice(i + q.length)); };
   const draw = () => {
-    list.innerHTML = hits.map((s, i) => `<li role="option" id="${id}-${i}" aria-selected="${i === at}" data-i="${i}" style="--n:${i}">${mark(s.name, input.value.trim())}</li>`).join('');
-    list.hidden = !hits.length; input.setAttribute('aria-expanded', String(!!hits.length)); if (at >= 0) input.setAttribute('aria-activedescendant', `${id}-${at}`);
+    list.innerHTML = all().map((s, i) => `<li role="option" id="${id}-${i}" aria-selected="${i === at}" data-i="${i}" class="${s.kind ? 'spot' : ''}" style="--n:${i}">${s.kind ? icon('pin') : ''}<span>${mark(s.name, input.value.trim())}</span></li>`).join('');
+    list.hidden = !all().length; input.setAttribute('aria-expanded', String(!!all().length)); if (at >= 0) input.setAttribute('aria-activedescendant', `${id}-${at}`);
   };
   input.onfocus = () => input.select();
   input.oninput = () => {
-    delete picked[id]; clearTimeout(wait);
-    if (input.value.trim().length < 2) return close();
+    delete picked[id]; clearTimeout(wait); clearTimeout(later); spots = [];
+    const typed = input.value.trim(), mineNow = () => !picked[id] && input.isConnected && input.value.trim() === typed;
+    if (typed.length < 2) return close();
+    // Addresses come from an outside service, so only ask once the typing pauses and it does not look like a station
+    if (typed.length >= 5) later = setTimeout(async () => { if (hits[0]?.name.toLowerCase() === typed.toLowerCase()) return; try { const p = await api('/api/places?q=' + encodeURIComponent(typed)); if (mineNow()) { spots = p.filter(x => !hits.some(h => h.name === x.name)); hits = hits.slice(0, p.length ? 5 : 8); if (at < 0) at = 0; draw(); } } catch {} }, 450);
     wait = setTimeout(async () => { const n = ++seq; try { const h = await api('/api/stations?q=' + encodeURIComponent(input.value.trim())); if (n === seq && !picked[id] && input.isConnected) { hits = h; at = 0; draw(); } } catch {} }, 110);
   };
   input.onkeydown = e => {
     if (list.hidden) return;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { at = (at + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % hits.length; draw(); e.preventDefault(); }
-    if (e.key === 'Enter') { choose(hits[Math.max(at, 0)]); e.preventDefault(); }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { const n = all().length; at = (at + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; draw(); e.preventDefault(); }
+    if (e.key === 'Enter') { choose(all()[Math.max(at, 0)]); e.preventDefault(); }
     if (e.key === 'Escape') close();
   };
   input.onblur = () => setTimeout(close, 150);
-  list.onmousedown = e => { const li = e.target.closest('li'); if (li) { e.preventDefault(); choose(hits[li.dataset.i]); } };
+  list.onmousedown = e => { const li = e.target.closest('li'); if (li) { e.preventDefault(); choose(all()[li.dataset.i]); } };
 }
 
 let looking = null;
@@ -183,7 +187,7 @@ function card(t, i, tags) {
   return `<a class="card trip" href="#/trip/${pack(t.legs.map(slim))}" data-found="${S.found.indexOf(t)}" style="--n:${i};view-transition-name:${k}">
     <div class="top"><div class="times">${clock(a.from, 'big')}<i></i>${clock(b.to, 'big')}</div>${ring(o.p)}</div>
     ${strip(t)}
-    <div class="sub"><span>${mins(a.from.sched, Date.now()) > 0 && mins(a.from.sched, Date.now()) < 90 ? `in ${mins(a.from.real, Date.now())} min` : day(a.from.sched)}, ${span(length(t))}, ${n ? `${n} change${n > 1 ? 's' : ''}` : 'direct'}${a.from.track ? `, platform ${esc(a.from.track)}` : ''}</span><span class="${tone(o.p)}t">${esc(o.say)}</span></div>
+    <div class="sub"><span>${mins(a.from.sched, Date.now()) > 0 && mins(a.from.sched, Date.now()) < 90 ? `in ${mins(a.from.real, Date.now())} min` : day(a.from.sched)}, ${span(length(t))}, ${n ? `${n} change${n > 1 ? 's' : ''}` : 'direct'}${plat(a.from) ? `, ${a.from.track || a.from.usual.plan ? '' : 'usually '}platform ${esc(plat(a.from))}` : ''}${a.walk || b.after ? `, plus ${a.walk + (b.after || 0)} min walk` : ''}</span><span class="${tone(o.p)}t">${esc(o.say)}</span></div>
     ${tags.length || a.startsHere || crowd ? `<div class="tags">${tags.map(x => `<b>${x}</b>`).join('')}${a.startsHere ? '<span>First train starts here</span>' : ''}${crowd ? `<span>${icon('people')}Busy on ${crowd} of 7 days</span>` : ''}</div>` : ''}</a>`;
 }
 
@@ -255,9 +259,9 @@ setInterval(() => { if (S.cur?.data && !document.hidden) { headline(); moveTrain
 
 /* What matters right now, in one line */
 function phase(d) {
-  const now = Date.now(), L = d.legs, at = s => ms(s.real || s.sched), left = t => Math.max(0, Math.round((t - now) / 6e4)), on = s => s.track ? `Platform ${s.track}` : 'Platform not announced yet';
+  const now = Date.now(), L = d.legs, at = s => ms(s.real || s.sched), left = t => Math.max(0, Math.round((t - now) / 6e4)), on = s => s.track ? `Platform ${s.track}` : s.usual ? `${s.usual.plan ? 'Platform' : 'Usually platform'} ${s.usual.track}` : 'Platform not known yet';
   const off = L.find(l => l.cancelled); if (off && now < at(L.at(-1).to)) return {big: `${short(off.name)} is cancelled`, sub: 'Pick another train at the change below'};
-  if (now < at(L[0].from)) { const m = left(at(L[0].from)); return m > 720 ? {big: `${day(L[0].from.sched)}, ${fmt(L[0].from.sched)}`, sub: `${short(L[0].name)} from ${L[0].from.name}`} : {big: `Leaves in ${span(m)}`, sub: `${short(L[0].name)}. ${on(L[0].from)}`}; }
+  if (now < at(L[0].from)) { const m = left(at(L[0].from)); return m > 720 ? {big: `${day(L[0].from.sched)}, ${fmt(L[0].from.sched)}`, sub: `${short(L[0].name)} from ${L[0].from.name}`} : {big: `Leaves in ${span(m)}`, sub: `${short(L[0].name)}. ${on(L[0].from)}${L[0].walk ? `. Start walking by ${fmt(at(L[0].from) / 1000 - L[0].walk * 60)}` : ''}`}; }
   for (let i = 0; i < L.length; i++) {
     if (now < at(L[i].to)) return {big: `${span(left(at(L[i].to)))} to ${L[i].to.name}`, sub: `On ${short(L[i].name)}${L[i].to.track ? `, arriving on platform ${L[i].to.track}` : ''}`};
     if (L[i + 1] && now < at(L[i + 1].from)) return {big: `Change to ${short(L[i + 1].name)}`, sub: `${on(L[i + 1].from)}, leaves in ${span(left(at(L[i + 1].from)))}`};
@@ -280,17 +284,19 @@ function getOn(l, p) {
   if (!n) return fact('platform', `<b>Starts here.</b> ${p.track ? 'No incoming train found, so we can’t say when the doors open' : 'We look for its incoming train once the platform is known'}`);
   return fact('platform', `<b>Starts here, probably at the platform from ${fmt(n.real)}.</b> ${esc(short(n.name || 'A train'))}${n.from ? ` from ${esc(n.from)}` : ''} ends there${n.delay > 0 ? `, now ${n.delay} min late` : ''}${n.tight ? '. That is tight, so yours may leave late' : ''}`, n.tight ? 'alert' : '');
 }
+const usualNote = b => b.guess ? '<p class="fine">Based on the platforms these trains usually have.</p>' : '';
 function seat(l, b, i, run) {
   if (!b) return S.cur.extra.boarding ? '' : wait('seat', 'Looking up the platform layout…');
   if (b.waiting) return fact('seat', `Where to board: known once ${esc(b.station)} has a platform`);
-  if (b.same) return fact('seat', `<b>Sit anywhere.</b> Your next train leaves from the same platform, track ${esc(b.next)}`);
+  if (b.same) return fact('seat', `<b>Sit anywhere.</b> Your next train ${b.guess ? 'usually ' : ''}leaves from the same platform, track ${esc(b.next)}`);
   if (!b.part) return b.exits.length ? fold('seat' + i, 'seat', `Stairs and lifts at ${esc(b.station)}`, '', platform(b)) : '';
   const at = p => p === 'middle' ? 'in the middle' : `at the ${p}`;
-  if (run) return fold('seat' + i, 'seat', `<b>Get off ${at(b.off)}</b> ${b.goal === 'change' ? 'for the shortest change' : 'to get out fast'}`, '', `${platform(b)}<p class="fine">Front means the way the train is moving when it arrives. Trains don’t always stop at the same spot, so take it as a guide.</p>`);
+  if (run) return fold('seat' + i, 'seat', `<b>Get off ${at(b.off)}</b> ${b.goal === 'change' ? 'for the shortest change' : 'to get out fast'}`, '', `${platform(b)}<p class="fine">Front means the way the train is moving when it arrives. Trains don’t always stop at the same spot, so take it as a guide.</p>${usualNote(b)}`);
   const turn = b.turns.length ? ` The train changes direction in ${b.turns.map(esc).join(' and ')}, so the ${b.part} becomes the ${b.off} on arrival.` : '';
-  return fold('seat' + i, 'seat', `<b>Board ${at(b.part)}</b> ${b.goal === 'change' ? 'for the shortest change' : 'to get out fast'}`, '', `${platform(b)}<p class="fine">${b.end ? `Wait at the ${b.end} end of the train.` : ''}${turn} Saves up to about ${b.saves} m of walking. Trains don’t always stop at the same spot, so take it as a guide.</p>`);
+  return fold('seat' + i, 'seat', `<b>Board ${at(b.part)}</b> ${b.goal === 'change' ? 'for the shortest change' : 'to get out fast'}`, '', `${platform(b)}<p class="fine">${b.end ? `Wait at the ${b.end} end of the train.` : ''}${turn} Saves up to about ${b.saves} m of walking. Trains don’t always stop at the same spot, so take it as a guide.</p>${usualNote(b)}`);
 }
-function crowd(w) {
+function crowd(w, l) {
+  if (l.busyNow || l.shortNow) return fact('people', `<b>${l.busyNow ? 'DB expects this train to be very full today' : 'Coaches are missing today'}.</b> ${l.busyNow && l.shortNow ? 'Coaches are missing too. ' : ''}${l.busyNow ? 'Reserve a seat if you can' : 'It may be fuller than usual'}`, 'alert');
   if (!w) return '';
   const s = w.short ? `Coaches were missing on ${w.short} of the last ${w.runs} runs` : '';
   if (w.busy) return fact('people', `<b>Reported very busy on ${w.busy} of the last ${w.runs} runs.</b> ${s || 'Reserve a seat if you can'}`, 'alert');
@@ -319,13 +325,14 @@ function leg(l, i, d) {
       ${gone || run ? '' : getOn(l, x.platform?.[i])}
       ${gone || !l.rail ? '' : seat(l, x.boarding?.[i], i, run)}
       ${w ? fold('week' + i, 'cal', `<b>${weekText(w)}</b>${w.typical != null ? `, usually ${w.typical > 0 ? `${w.typical} min late` : 'punctual'}` : ''}`, miniweek(w), week(w, l.to.name)) : l.rail ? fact('cal', 'No record for this train in the last week') : ''}
-      ${l.rail ? crowd(w) : ''}
+      ${l.rail ? crowd(w, l) : '<p class="fine">For buses, trams and the U-Bahn we have no delay history, so the odds assume they run on time.</p>'}
       ${r ? r.abroad > .5 ? fact('signal', signalText(r)) : fold('sig' + i, 'signal', S.cur.asking ? `Checking ${mine.network ? esc(NETS[mine.network]) : 'all networks'}…` : signalText(r), '', networkPick(i) + `<div class="${S.cur.asking ? 'asking' : ''}">${signal(r, i)}${legend(r)}</div>`) : x.route ? '' : wait('signal', 'Checking mobile coverage…')}
       ${mids.length ? fold('stops' + i, 'stops', `${mids.length} stop${mids.length > 1 ? 's' : ''} on the way, ${span(mins(l.to.real || l.to.sched, l.from.real || l.from.sched))}`, '', `<ol class="mids">${mids.map(s => `<li class="${s.passed ? 'done' : ''}">${clock({...(s.arr.sched ? s.arr : s.dep), cancelled: s.cancelled})}<span>${esc(s.name)}</span>${track(s.dep)}</li>`).join('')}</ol>`) : ''}
       ${l.rail && !l.cancelled && !gone ? `<p class="fine">${pct(l.arrRisk.late6)}% chance to arrive 6 min late or more. In 9 of 10 cases it is at most ${l.arrRisk.p90} min late.${l.known === false ? ' There is little history for this train, so this is a rough guess.' : ''}</p>` : ''}
     </div></div>
     <div class="stop end">${clock(l.to)}<h3>${esc(l.to.name)}</h3>${track(l.to)}</div></li>`;
 }
+const hike = (big, small) => `<li class="hike">${icon('walk')}<p><b>${esc(big)}</b> ${esc(small)}</p></li>`;
 function change(l, i, d) {
   const c = l.connection, p = d.legs[i - 1], now = Date.now(), done = ms(l.from.real) < now, live = mins(l.from.real || l.from.sched, p.to.real || p.to.sched), b = S.cur.extra.boarding?.[i - 1];
   const say = c.p === 0 ? 'This change does not work any more' : `${live} min to change${live !== c.gap ? ` (planned ${c.gap})` : ''}, ${b?.same ? 'same platform' : `about ${Math.max(1, c.walk)} min on foot`}`;
@@ -344,7 +351,7 @@ function drawTrip() {
   $('#main').innerHTML = `<div class="tools"><button class="btn ${c.id ? 'on' : 'main'}" data-act="follow">${icon('star')}<span>${c.id ? 'Following' : 'Follow this trip'}</span></button>
       <button class="btn" data-act="share">${icon('share')}Share</button><button class="btn" data-act="calendar">${icon('cal')}Calendar</button>
       ${'Notification' in window && Notification.permission === 'default' ? `<button class="btn" data-act="alerts">${icon('bell')}Alerts</button>` : ''}</div>
-    <ol class="line-up ${first ? 'fresh' : ''}">${d.legs.map((l, i) => (l.connection ? change(l, i, d) : '') + leg(l, i, d)).join('')}</ol>
+    <ol class="line-up ${first ? 'fresh' : ''}">${d.legs[0].walk ? hike(`Start walking by ${fmt(ms(a.real || a.sched) / 1000 - d.legs[0].walk * 60)}`, `${d.legs[0].walk} min on foot to ${a.name}`) : ''}${d.legs.map((l, i) => (l.connection ? change(l, i, d) : '') + leg(l, i, d)).join('')}${d.legs.at(-1).after ? hike(`There by about ${fmt(ms(b.real || b.sched) / 1000 + d.legs.at(-1).after * 60)}`, `${d.legs.at(-1).after} min on foot from ${b.name}`) : ''}</ol>
     ${ms(a.real || a.sched) < Date.now() ? '' : `<div class="whole"><h2>Whole trip</h2><div class="pair"><button class="btn" data-swap="earlier" data-at="${n}">${icon('earlier')}Travel earlier</button><button class="btn" data-swap="later" data-at="0">Travel later${icon('later')}</button></div></div>`}
     <p class="stamp"><button class="icon" id="now" data-act="refresh" aria-label="Refresh">${icon('refresh')}</button>${c.failed ? '<b class="badt">Update failed.</b> Trying again in a minute.' : d.now ? `Live data from ${new Date(Math.min(...d.legs.map(l => l.fetched ?? d.now)) * 1000).toLocaleTimeString('de-DE')}. Updates every minute while this page is open.` : 'Getting live data…'}</p>`;
   if (!first && !still.matches) $$('#main [data-v]').forEach((e, i) => { if (prev[i] && prev[i] !== e.dataset.v) e.animate([{translate: '0 -60%', opacity: 0}, {translate: '0 0', opacity: 1}], {duration: 420, easing: 'cubic-bezier(.2,.9,.2,1)'}); });
@@ -364,7 +371,7 @@ async function showMap() {
 }
 function scrub(box, x) {
   const c = S.cur, i = +box.closest('[data-sig]').dataset.sig, r = c.extra.route[i], a = r.parts[0].from, b = r.parts.at(-1).to, t = a + Math.max(0, Math.min(1, x)) * (b - a), p = r.parts.find(p => t >= p.from && t <= p.to) ?? r.parts[0];
-  const text = `${fmt(t)}: ${p.level < 0 ? 'no data' : levels(r.network)[p.level]}`, u = $('u', box);
+  const text = `${fmt(t)}: ${p.level < 0 ? 'no data' : levels(r.network)[p.level]}${WHY[p.why] ? ` (${WHY[p.why]})` : ''}`, u = $('u', box);
   u.hidden = false; u.style.left = (t - a) / Math.max(1, b - a) * 100 + '%'; box.dataset.x = (t - a) / Math.max(1, b - a); box.setAttribute('aria-valuenow', Math.round(t - a)); box.setAttribute('aria-valuetext', text);
   $('.sigsay', box.parentElement).textContent = text; probeAt([r], t);
 }

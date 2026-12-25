@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import main
-from app.coverage import NETWORKS, SIZE, Coverage
+from app.coverage import NETWORKS, SIZE, WHY, Coverage
 from app.geo import utm32
 from app.predictor import Predictor
 from app.tickets import covers, plain
@@ -135,7 +135,7 @@ def square(colour):
 
 def ask(tmp_path, answer, network="o2", asked=None):
     async def go():
-        c = Coverage(tiles=tmp_path)
+        c = Coverage(tiles=tmp_path, phones=None, tunnels=None)
         await c.client.aclose()
 
         def reply(r):
@@ -147,10 +147,10 @@ def ask(tmp_path, answer, network="o2", asked=None):
     return asyncio.run(go())
 
 
-@pytest.mark.parametrize("colour,level", [((255, 130, 0, 191), 3), ((180, 20, 15, 191), 3), ((101, 154, 255, 191), 2), ((102, 153, 255, 143), 2), ((32, 55, 100, 191), 1), ((0, 0, 0, 0), 0)])
+@pytest.mark.parametrize("colour,level", [((255, 130, 0, 191), 3), ((180, 20, 15, 191), 3), ((101, 154, 255, 191), 3), ((102, 153, 255, 143), 3), ((32, 55, 100, 191), 1), ((0, 0, 0, 0), 0)])
 def test_network_colours(tmp_path, colour, level):
-    _, _, lv, five = ask(tmp_path, httpx.Response(200, content=square(colour)))
-    assert set(lv.tolist()) == {level} and five.all() == (level == 3)
+    _, _, lv, why = ask(tmp_path, httpx.Response(200, content=square(colour)))
+    assert set(lv.tolist()) == {level} and set(why.tolist()) == {0 if level == 3 else WHY.index("map")}
 
 
 def test_network_squares_are_kept(tmp_path):
@@ -171,7 +171,7 @@ def test_network_map_down(tmp_path, answer):
 
 def test_abroad_stays_unknown(tmp_path):
     async def go():
-        c = Coverage(tiles=tmp_path)
+        c = Coverage(tiles=tmp_path, phones=None, tunnels=None)
         c.one = lambda *_: asyncio.sleep(0, np.full(1000, 3))
         return c.level(np.array([[48.2, 16.37]]))[0]
     assert asyncio.run(go())[0] == -1

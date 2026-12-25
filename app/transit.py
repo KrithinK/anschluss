@@ -7,6 +7,7 @@ import httpx
 
 API = "https://api.transitous.org/api/"
 MODES = "RAIL"  # all rail, incl. S-Bahn
+LOCAL = "SUBWAY,TRAM,BUS,FERRY"
 REGIONAL = "REGIONAL_RAIL,REGIONAL_FAST_RAIL,SUBURBAN"
 
 
@@ -52,6 +53,10 @@ class Transitous:
         if cursor:
             p["pageCursor"] = cursor
         return (await self._get("v5/plan", 60, **p))[1]
+
+    async def geocode(self, text):
+        """Addresses and places, best match first."""
+        return (await self._get("v1/geocode", 86400, text=text, place="51.0,10.0", placeBias=5))[1]
 
     async def trip(self, trip_id):
         """Returns (fetched_at, trip). Their feeds refresh about once a minute."""

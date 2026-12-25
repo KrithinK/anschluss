@@ -17,6 +17,7 @@ const I = {
   seat: 'M7 4v9h8M7 17h10M15 13v7M7 17v3', stairs: 'M4 19h4v-4h4v-4h4V7h4', lift: 'M6 4h12v16H6zM9.5 10l2.5-3 2.5 3M9.5 14l2.5 3 2.5-3', escalator: 'M3 18h4L17 7h4M9 8V5M9 5l-2 2M9 5l2 2',
   people: 'M9 11a3 3 0 100-6 3 3 0 000 6zM3 20c0-4 2.5-6 6-6s6 2 6 6M16 5.5a3 3 0 010 5M18 14.5c2 .8 3 2.7 3 5.5', signal: 'M5 19v-3M10 19v-7M15 19V9M20 19V5',
   platform: 'M4 18h16M7 14h10V6a2 2 0 00-2-2H9a2 2 0 00-2 2zM7 10h10', stops: 'M7 4v16M7 6h.01M7 12h.01M7 18h.01M12 6h7M12 12h7M12 18h7', back: 'M15 5l-7 7 7 7', down: 'M6 9l6 6 6-6',
+  walk: 'M13 5a1.5 1.5 0 100-3 1.5 1.5 0 000 3zM10 21l2-6-2.500-2.500L11 8l3 3h3M11 8L8 10v3M12 15l3 6',
   swap: 'M8 4v15M8 19l-3-3M8 19l3-3M16 20V5M16 5l-3 3M16 5l3 3', share: 'M12 15V4M12 4L8 8M12 4l4 4M5 13v6h14v-6', cal: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', bell: 'M6 17V11a6 6 0 1112 0v6l1.5 1h-15zM10 21h4',
   pin: 'M12 21s7-6 7-11a7 7 0 10-14 0c0 5 7 11 7 11zM12 12a2 2 0 100-4 2 2 0 000 4z', theme: 'M20 14.5A8.5 8.5 0 119.5 4 7 7 0 0020 14.5z', warn: 'M12 4l9 16H3zM12 10v4M12 17v.5', star: 'M6 4h12v16l-6-4-6 4z', bin: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13', x: 'M6 6l12 12M18 6L6 18', refresh: 'M19 12a7 7 0 11-2-5M17 3v4h-4', earlier: 'M19 12H5M10 7l-5 5 5 5', later: 'M5 12h14M14 7l5 5-5 5',
 };
@@ -45,7 +46,8 @@ export function clock(s, cls = '') {
   if (s.cancelled) return `<span class="clock ${cls}"><s>${fmt(s.sched)}</s><em class="bad">off</em></span>`;
   return `<span class="clock ${cls}"><b data-v="${fmt(s.real || s.sched)}">${fmt(s.real || s.sched)}</b>${s.delay ? `<em class="${s.delay > 0 ? lateTone(s.delay) : 'good'}">${s.delay > 0 ? '+' : ''}${s.delay}</em>` : ''}</span>`;
 }
-export const track = s => !s.track ? '' : s.schedTrack && s.schedTrack !== s.track ? `<span class="track moved">Platform ${esc(s.track)} <s>${esc(s.schedTrack)}</s></span>` : `<span class="track">Platform ${esc(s.track)}</span>`;
+export const plat = s => s.track || s.usual?.track;
+export const track = s => !s.track ? s.usual ? `<span class="track usual" title="${s.usual.plan ? 'Planned platform' : `Platform on ${s.usual.n} of the last ${s.usual.of} runs`}">${s.usual.plan ? 'Platform' : 'Usually platform'} ${esc(s.usual.track)}</span>` : '' : s.schedTrack && s.schedTrack !== s.track ? `<span class="track moved">Platform ${esc(s.track)} <s>${esc(s.schedTrack)}</s></span>` : `<span class="track">Platform ${esc(s.track)}</span>`;
 
 /* Last seven days */
 export const miniweek = w => `<span class="mini" aria-hidden="true">${w.days.map(d => `<i class="${d.state === 'ran' ? lateTone(d.delay) : d.state}" style="height:${d.state === 'ran' ? Math.max(3, Math.min(20, 3 + d.delay * .7)) : d.state === 'cancelled' ? 20 : 3}px"></i>`).join('')}</span>`;
@@ -66,7 +68,8 @@ export function week(w, where) {
     <p class="say" aria-live="polite">Minutes late at ${esc(where)}. Tap a day for details.</p>
     ${w.similar ? '<p class="fine">This exact train is new, so these are trains of the same line at about the same time.</p>' : ''}</div>`;
 }
-export const weekText = w => `${w.onTime} of ${w.runs} ${w.similar ? 'similar trains' : w.runs === 1 ? 'run' : 'runs'} on time${w.cancelled ? `, ${w.cancelled} cancelled` : ''}`;
+/* Days without a confirmed time count neither as on time nor as late */
+export const weekText = w => { const n = w.ran + w.cancelled; return !n ? 'No confirmed times in the last week' : `${w.onTime} of ${n} ${w.similar ? 'similar trains' : n === 1 ? 'run' : 'runs'} on time${w.cancelled ? `, ${w.cancelled} cancelled` : ''}`; };
 
 /* Platform drawing: the train arrives left to right, exits are marked where they are */
 export function platform(b) {
@@ -80,17 +83,17 @@ export function platform(b) {
 
 /* Mobile coverage over time */
 export const NETS = {telekom: 'Telekom', vodafone: 'Vodafone', o2: 'O2', '1und1': '1&1'};
-/* What the four colours mean: a count of networks, or the technology of the one you picked */
-export const levels = net => net ? ['No signal', 'Calls only (2G)', '4G', '5G'] : ['No network', '1 of 3 networks', '2 of 3 networks', 'All 3 networks'];
+/* What the four colours mean, for the network you picked or for all together */
+export const levels = net => net ? ['No signal', 'Weak, may drop out', 'Patchy or slow', 'Good'] : ['No signal', 'Weak on most networks', 'Patchy, slow or not every network', 'Good on all networks'];
+export const WHY = {edge: 'edge of the covered area', slow: 'slow in speed tests', phones: 'phones often lost signal here', tunnel: 'tunnel'};
 export function signal(r, key) {
   const a = r.parts[0].from, b = r.parts.at(-1).to, len = Math.max(b - a, 1);
   return `<div class="sig" data-sig="${key}"><div class="sigbox" tabindex="0" role="slider" aria-label="Mobile coverage along the way" aria-valuemin="0" aria-valuemax="${len}" aria-valuenow="0" aria-valuetext="">${r.parts.map(p => p.to > p.from ? `<i class="s${p.level}" style="left:${(p.from - a) / len * 100}%;width:${(p.to - p.from) / len * 100}%"></i>` : '').join('')}<u hidden></u></div>
     <div class="sigax"><span>${fmt(a)}</span><span class="sigsay">Slide to see each point</span><span>${fmt(b)}</span></div>
-    ${r.weak.length ? `<ul class="weak">${r.weak.map(w => `<li><b>${fmt(w.from) === fmt(w.to) ? fmt(w.from) : `${fmt(w.from)} – ${fmt(w.to)}`}</b> ${w.none ? 'may drop out' : r.network ? 'calls only' : 'weak'} near ${esc(w.near)}</li>`).join('')}</ul>` : '<p class="fine">No longer gaps expected.</p>'}</div>`;
+    ${r.weak.length ? `<ul class="weak">${r.weak.map(w => `<li><b>${fmt(w.from) === fmt(w.to) ? fmt(w.from) : `${fmt(w.from)} – ${fmt(w.to)}`}</b> ${w.none ? 'may drop out' : 'weak'} near ${esc(w.near)}</li>`).join('')}</ul>` : '<p class="fine">No longer gaps expected.</p>'}${r.tunnel * len > 90 ? `<p class="fine">About ${Math.round(r.tunnel * len / 60)} min in tunnels, where signal can drop.</p>` : ''}</div>`;
 }
 export function signalText(r) {
   if (r.abroad > .5) return 'No coverage data outside Germany';
-  const lost = r.weak.reduce((s, w) => s + w.to - w.from, 0) / 60;
-  const all = r.poor < .01 && !r.weak.length, share = `${Math.floor((r.good + r.ok) * 100)}% of the way`;
-  return (r.network ? `${esc(NETS[r.network])}: 4G or 5G ` : 'Good signal ') + (all ? 'all the way' : `${share}${lost >= 1 ? `, weak for about ${Math.round(lost)} min` : ''}`);
+  const all = r.good > .985, len = r.parts.at(-1).to - r.parts[0].from, poor = Math.round((1 - r.good - r.abroad) * len / 60);
+  return (r.network ? `${esc(NETS[r.network])}: good signal ` : 'Good signal ') + (all ? 'all the way' : `${Math.round(r.good * 100)}% of the way${poor >= 1 ? `, patchy or weak for about ${poor} min` : ''}`);
 }
