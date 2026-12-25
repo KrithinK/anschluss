@@ -87,15 +87,15 @@ dependencies = [
     { name = "httpx" },
     { name = "lightgbm" },
     { name = "numpy" },
-    { name = "pandas" },
     { name = "pillow" },
-    { name = "pyarrow" },
     { name = "rapidfuzz" },
     { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "pandas" },
+    { name = "pyarrow" },
     { name = "pytest" },
     { name = "scikit-learn" },
 ]
@@ -107,15 +107,15 @@ requires-dist = [
     { name = "httpx" },
     { name = "lightgbm" },
     { name = "numpy" },
-    { name = "pandas" },
     { name = "pillow", specifier = ">=13.0.0" },
-    { name = "pyarrow" },
     { name = "rapidfuzz", specifier = ">=4.0.1" },
     { name = "uvicorn" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "pandas" },
+    { name = "pyarrow" },
     { name = "pytest" },
     { name = "scikit-learn" },
 ]

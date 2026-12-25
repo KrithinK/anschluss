@@ -10,14 +10,12 @@ dependencies = [
     "lightgbm",
     "numpy",
     "duckdb",
-    "pandas",
-    "pyarrow",
     "pillow>=13.0.0",
     "rapidfuzz>=4.0.1",
 ]
 
 [dependency-groups]
-dev = ["pytest", "scikit-learn"]
+dev = ["pytest", "scikit-learn", "pandas", "pyarrow"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

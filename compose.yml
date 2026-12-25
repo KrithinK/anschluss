@@ -1,0 +1,15 @@
+# Runs the app behind a Caddy that is already on the server. See "Put it on a server" in the README.
+services:
+  anschluss:
+    build: .
+    restart: unless-stopped
+    env_file: [{ path: .env, required: false }]
+    volumes: ["./data:/srv/data"]
+    networks: [proxy]
+    mem_limit: 700m
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "2" } }
+
+networks:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:?set PROXY_NETWORK in .env to the network Caddy is in, see "docker network ls"}

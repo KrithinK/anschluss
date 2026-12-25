@@ -6,10 +6,10 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import duckdb
 import lightgbm as lgb
 import numpy as np
 
+from . import store
 from .features import BASE, CHANGE_EDGES, DELAY_EDGES, LIVE, cat_code, line_key, train_number
 
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -71,13 +71,10 @@ class Predictor:
             if s.get("ifopt"):
                 self._ifopt.setdefault(s["ifopt"], []).append(s["eva"])
         self.names = {s["eva"]: s["name"] for s in self.stations}
-        self.db = duckdb.connect()
-        for k in ("train", "line", "hour", "route"):
-            self.db.execute(f"create table hist_{k} as select * from '{MODELS}/hist_{k}.parquet'")
+        self.db = store.delays()
         weight = dict(self.db.execute("select eva, sum(n) from hist_hour group by 1").fetchall())
         for s in self.stations:
             s["weight"] = float(weight.get(s["eva"], 0))
-        self.db.execute("create index i1 on hist_train(num, eva)")
 
     def official(self, stop_id):
         parts = (stop_id or "").split("_")[-1].split(":")

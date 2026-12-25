@@ -37,6 +37,26 @@ DB_API_KEY=...
 
 Tests: `uv run pytest`
 
+## Put it on a server
+
+Needs Docker and about 700 MB of free memory; 1 GB of swap helps. These steps assume a Caddy in Docker already serves another site there.
+
+1. `git clone` this repo on the server. In a file named `.env` in that folder, set `CONTACT=https://your-repo-url` and
+   `PROXY_NETWORK=` to the network Caddy is in (`docker network ls`, usually `<folder>_default`).
+2. `mkdir data && sudo chown 1000:1000 data`. To skip the first big download, copy `data/recent/` and `data/signal.npz` over from your own computer.
+3. `docker compose up -d --build`
+4. Add a block to that Caddy's `Caddyfile` and restart Caddy. Any hostname that points to the server works;
+   without a domain, `anschluss.<ip-with-dashes>.sslip.io` does too.
+
+```
+anschluss.example.org {
+	encode zstd gzip
+	reverse_proxy anschluss:8000
+}
+```
+
+The first start unpacks the bundled tables into `data/cache/` (about 450 MB) and takes a little longer.
+
 ## What it shows
 
 - Search by station, in German or English and with typing mistakes, or by address from door to door
@@ -56,6 +76,7 @@ Tests: `uv run pytest`
 - `app/predictor.py` turns the two models into probabilities:
   - before the trip: from past delays of that train, line and station
   - during the trip: from the current delay as well
+- `app/store.py` unpacks the delay tables and map grids to disk once, so the server needs little memory
 - `app/names.py` finds stations, `/api/places` finds addresses (through Transitous)
 - `app/history.py` answers "how was this train last week" and "which platform does it usually have" from `data/recent/`.
   In a test on 830,000 stops, the platforms of the days before matched the next day's plan 99% of the time.

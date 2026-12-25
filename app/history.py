@@ -29,6 +29,7 @@ class History:
             now = self.file.stat().st_mtime if self.file.exists() else 0
             if now and now != self.stamp:
                 db = duckdb.connect()
+                db.execute("set threads=2; set memory_limit='250MB'")
                 db.execute(f"create view r as select * from read_parquet('{self.file}')")
                 # the newest date is still under way, so the last full day is the one before
                 self.last = db.execute("select max(pt)::date from r").fetchone()[0] - timedelta(days=1)

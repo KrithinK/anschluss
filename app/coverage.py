@@ -16,6 +16,7 @@ import httpx
 import numpy as np
 from PIL import Image
 
+from . import store
 from .geo import at, cumulative, utm32
 
 log = logging.getLogger("app")
@@ -47,9 +48,9 @@ class Coverage:
         self.grid = self.stand = None
         self.tiles, self.gate, self.locks, self.memo = tiles, asyncio.Semaphore(6), {}, {}
         if file.exists():
-            z = np.load(file)
+            z = store.grids(file)
             self.grid, self.e0, self.n0, self.stand = z["grid"], int(z["e0"]), int(z["n0"]), str(z["stand"])
-        self.phones = dict(np.load(phones)) if phones and phones.exists() else None
+        self.phones = store.grids(phones) if phones and phones.exists() else None
         self.tunnels = np.load(tunnels)["points"].astype(float) if tunnels and tunnels.exists() else np.empty((0, 3))
         contact = os.getenv("CONTACT", "").strip()
         self.client = httpx.AsyncClient(timeout=15, headers={"User-Agent": "db-delay-app/0.1" + (f" ({contact})" if contact else "")})
