@@ -7,6 +7,8 @@ export const ms = s => typeof s !== 'number' ? +new Date(s) : s > 1e11 ? s : s *
 export const fmt = s => s ? time.format(ms(s)) : '';
 export const day = s => { const d = date.format(ms(s)); return d === date.format(Date.now()) ? 'Today' : d === date.format(Date.now() + 864e5) ? 'Tomorrow' : d; };
 export const mins = (a, b) => Math.round((ms(a) - ms(b)) / 6e4);
+/* Minutes between two clock times, so that the time on your phone plus this number is the time shown */
+export const left = (t, now = Date.now()) => Math.max(0, Math.floor(ms(t) / 6e4) - Math.floor(now / 6e4));
 export const span = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
 export const pct = p => p >= .995 ? '99' : p > 0 && p < .01 ? '1' : String(Math.round(p * 100));
 export const tone = p => (p = Math.round(p * 100)) >= 85 ? 'good' : p >= 60 ? 'mid' : 'bad';
@@ -48,6 +50,39 @@ export function clock(s, cls = '') {
 }
 export const plat = s => s.track || s.usual?.track;
 export const track = s => !s.track ? s.usual ? `<span class="track usual" title="${s.usual.plan ? 'Planned platform' : `Platform on ${s.usual.n} of the last ${s.usual.of} runs`}">${s.usual.plan ? 'Platform' : 'Usually platform'} ${esc(s.usual.track)}</span>` : '' : s.schedTrack && s.schedTrack !== s.track ? `<span class="track moved">Platform ${esc(s.track)} <s>${esc(s.schedTrack)}</s></span>` : `<span class="track">Platform ${esc(s.track)}</span>`;
+
+const due = s => ms(s.dep.real || s.dep.sched || s.arr.real || s.arr.sched);
+/* Where a train should be at a moment, going by its latest known times: at a stop, or on the way to the next one */
+export function whereabouts(l, now = Date.now()) {
+  const st = (l.stops || []).filter(s => !s.cancelled);
+  if (st.length < 2 || now < due(st[0])) return null;
+  for (let i = 1; i < st.length; i++) {
+    const arr = ms(st[i].arr.real || st[i].arr.sched || st[i].dep.real);
+    if (now < arr) return {next: st[i], arr};
+    if (i < st.length - 1 && now < due(st[i])) return {at: st[i], dep: due(st[i])};
+  }
+  return null;
+}
+/* The same as a point on the route line: from station to station, standing still while it stops */
+const lines = new WeakMap();
+export function trainSpot(l, r, now = Date.now()) {
+  const st = l?.stops || [];
+  if (!r || st.length < 2 || now < due(st[0])) return null;
+  if (!lines.has(r)) lines.set(r, r.parts.flatMap(p => p.points));
+  const pts = lines.get(r), near = (s, from) => { let best = from, d = 1 / 0; for (let i = from; i < pts.length; i++) { const x = (pts[i][0] - s.dep.lon) * .65, y = pts[i][1] - s.dep.lat, q = x * x + y * y; if (q < d) { d = q; best = i; } } return best; };
+  let at = 0, left = due(st[0]);
+  for (const [i, s] of st.entries()) {
+    if (!i || s.cancelled) continue;
+    const here = i === st.length - 1 ? pts.length - 1 : near(s, at), arr = ms(s.arr.real || s.arr.sched || s.dep.real);
+    if (now < arr) {
+      const x = at + (here - at) * Math.max(0, now - left) / Math.max(1, arr - left), k = Math.min(Math.floor(x), pts.length - 2);
+      return [0, 1].map(c => pts[k][c] + (pts[k + 1][c] - pts[k][c]) * (x - k));
+    }
+    if (i < st.length - 1 && now < due(s)) return pts[here];
+    at = here; left = due(s);
+  }
+  return null;
+}
 
 /* Last seven days */
 export const miniweek = w => `<span class="mini" aria-hidden="true">${w.days.map(d => `<i class="${d.state === 'ran' ? lateTone(d.delay) : d.state}" style="height:${d.state === 'ran' ? Math.max(3, Math.min(20, 3 + d.delay * .7)) : d.state === 'cancelled' ? 20 : 3}px"></i>`).join('')}</span>`;

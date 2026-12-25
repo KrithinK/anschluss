@@ -54,11 +54,9 @@ export async function drawMap(box, routes, legs) {
     marks.push(new gl.Marker({element: dot(side(l.from.lon), l.from.name), anchor: 'center'}).setLngLat([l.from.lon, l.from.lat]).addTo(m));
     if (i === legs.length - 1) marks.push(new gl.Marker({element: dot(side(l.to.lon), l.to.name), anchor: 'center'}).setLngLat([l.to.lon, l.to.lat]).addTo(m));
   });
-  moveTrain(routes);
 }
-export function moveTrain(routes) {
+export function moveTrain(at) {
   if (!map) return;
-  const at = spot(routes, Date.now() / 1000);
   if (!at) { train?.remove(); train = null; return; }
   if (train) train.setLngLat(at); else train = new window.maplibregl.Marker({element: dot('train')}).setLngLat(at).addTo(map);
 }
