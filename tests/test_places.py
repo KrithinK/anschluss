@@ -94,7 +94,7 @@ def test_usual_platform(tmp_path):
 
 def test_live_marks_usual_platform(client, monkeypatch):
     trip = fake_trip(datetime.now(timezone.utc), 0, -30)
-    for s in (trip["legs"][0]["from"], trip["legs"][0]["to"]):
+    for s in (trip["legs"][0]["from"], trip["legs"][0]["to"], *trip["legs"][0]["intermediateStops"]):
         s["track"] = s["scheduledTrack"] = None
     before = repr(trip)
 
@@ -104,6 +104,8 @@ def test_live_marks_usual_platform(client, monkeypatch):
     monkeypatch.setattr(main.S["h"], "platforms", lambda asks: [{"track": "Gl7", "n": 6, "of": 6, "plan": False} for _ in asks])
     leg = client.post("/api/live", json={"legs": [saved(trip)]}).json()["legs"][0]
     assert leg["from"]["track"] is None and leg["from"]["usual"]["track"] == "7"
+    mid = leg["stops"][1]
+    assert mid["dep"]["usual"]["track"] == "7" and mid["arr"]["sched"] and mid["dep"]["sched"]  # stops on the way too
     s, guess = asyncio.run(main.with_track("9", trip["legs"][0]["from"], True))
     assert (s["track"], guess) == ("Gl7", True) and repr(trip) == before  # the shared copy never gets the guess
 

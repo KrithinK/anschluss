@@ -317,10 +317,11 @@ def title(l):
 
 def add_platforms(legs):
     """Where no platform is announced yet, the one this train usually has."""
-    gaps = [(l, k) for l in legs if l["rail"] for k in ("from", "to") if not l[k]["track"]]
-    asks = [{"short": l["short"], "evas": S["p"].evas(l[k]["lat"], l[k]["lon"], l[k]["stopId"]), "when": ts(l[k]["sched"]).astimezone(BERLIN), "is_dep": k == "from"} for l, k in gaps]
-    for (l, k), usual in zip(gaps, S["h"].platforms(asks)):
-        l[k]["usual"] = usual and usual | {"track": label(usual["track"])}
+    views = [(l, v, dep) for l in legs if l["rail"] for v, dep in ((l["from"], True), (l["to"], False), *((s["dep"], True) for s in l.get("stops", [])[1:-1]))]
+    gaps = [(l, v, dep) for l, v, dep in views if not v["track"] and v["sched"]]
+    asks = [{"short": l["short"], "evas": S["p"].evas(v["lat"], v["lon"], v["stopId"]), "when": ts(v["sched"]).astimezone(BERLIN), "is_dep": dep} for l, v, dep in gaps]
+    for (_, v, _), usual in zip(gaps, S["h"].platforms(asks)):
+        v["usual"] = usual and usual | {"track": label(usual["track"])}
 
 
 async def announce(legs):

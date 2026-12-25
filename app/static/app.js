@@ -263,7 +263,7 @@ const along = l => { const a = ms(l.from.real || l.from.sched), b = ms(l.to.real
 function place(e, l) {
   const wire = $('.wire', e), rows = $$('.fold.open .mids li', e), w = between(l), top = wire.parentElement.getBoundingClientRect().top + wire.offsetTop, tall = Math.max(1, wire.offsetHeight);
   if (wire.children.length !== rows.length) wire.replaceChildren(...rows.map(() => document.createElement('b')));
-  const ys = [0, ...rows.map(r => { const c = $('.clock', r).firstElementChild.getBoundingClientRect(); return (c.top + c.height / 2 - top) / tall; }), 1];
+  const ys = [0, ...rows.map(r => { const c = $('.when', r).getBoundingClientRect(); return (c.top + c.height / 2 - top) / tall; }), 1];
   rows.forEach((r, k) => { wire.children[k].style.top = `${ys[k + 1] * 100}%`; wire.children[k].className = r.className; });
   e.style.setProperty('--at', rows.length && w ? ys[w.a] + (ys[w.b] - ys[w.a]) * w.part : along(l));
 }
@@ -361,7 +361,7 @@ function leg(l, i, d) {
       ${w ? fold('week' + i, 'cal', `<b>${weekText(w)}</b>${w.typical != null ? `, usually ${w.typical > 0 ? `${w.typical} min late` : 'punctual'}` : ''}`, miniweek(w), week(w, l.to.name)) : l.rail ? fact('cal', 'No record for this train in the last week') : ''}
       ${l.rail ? crowd(w, l) : '<p class="fine">For buses, trams and the U-Bahn we have no delay history, so the odds assume they run on time.</p>'}
       ${r ? r.abroad > .5 ? fact('signal', signalText(r)) : fold('sig' + i, 'signal', S.cur.asking ? `Checking ${mine.network ? esc(NETS[mine.network]) : 'all networks'}…` : signalText(r), '', networkPick(i) + `<div class="${S.cur.asking ? 'asking' : ''}">${signal(r, i)}${legend(r)}</div>`) : x.route ? '' : wait('signal', 'Checking mobile coverage…')}
-      ${mids.length ? fold('stops' + i, 'stops', `${mids.length} stop${mids.length > 1 ? 's' : ''} on the way, ${span(mins(l.to.real || l.to.sched, l.from.real || l.from.sched))}`, '', `<ol class="mids">${mids.map(s => `<li class="${s.passed ? 'done' : ''}">${clock({...(s.arr.sched ? s.arr : s.dep), cancelled: s.cancelled})}<span>${esc(s.name)}</span>${track(s.dep)}</li>`).join('')}</ol>`) : ''}
+      ${mids.length ? fold('stops' + i, 'stops', `${mids.length} stop${mids.length > 1 ? 's' : ''} on the way, ${span(mins(l.to.real || l.to.sched, l.from.real || l.from.sched))}`, '', `<ol class="mids">${mids.map(s => `<li class="${s.passed ? 'done' : ''}"><div class="when">${[['arr', s.arr], ['dep', s.dep]].map(([k, t]) => t.sched || t.real ? `<p><small>${k}</small>${clock({...t, cancelled: s.cancelled})}</p>` : '').join('')}</div><div class="where-at"><span>${esc(s.name)}</span>${track(s.dep) || (l.rail ? '<small>Platform not known</small>' : '')}</div></li>`).join('')}</ol>`) : ''}
       ${l.rail && !l.cancelled && !gone ? `<p class="fine">${pct(l.arrRisk.late6)}% chance to arrive 6 min late or more. In 9 of 10 cases it is at most ${l.arrRisk.p90} min late.${l.known === false ? ' There is little history for this train, so this is a rough guess.' : ''}</p>` : ''}
     </div></div>
     <div class="stop end">${clock(l.to)}<h3>${esc(l.to.name)}</h3>${track(l.to)}</div></li>`;
