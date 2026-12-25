@@ -1,0 +1,136 @@
+"""Loads the trained models and answers probability questions."""
+import json
+import math
+import re
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import duckdb
+import lightgbm as lgb
+import numpy as np
+
+from .features import BASE, CHANGE_EDGES, DELAY_EDGES, LIVE, cat_code, line_key, train_number
+
+BERLIN = ZoneInfo("Europe/Berlin")
+MODELS = Path(__file__).resolve().parent.parent / "models"
+RAIL = {"HIGHSPEED_RAIL", "LONG_DISTANCE", "NIGHT_RAIL", "REGIONAL_FAST_RAIL", "REGIONAL_RAIL", "SUBURBAN"}
+GRID = np.arange(-30, 301)  # minutes
+
+
+def class_to_minutes(p, edges, low):
+    """Spread class probabilities over whole minutes. Returns P(delay = GRID[i])."""
+    out = np.zeros(len(GRID))
+    bounds = [low, *edges, edges[-1] + 60]
+    for prob, a, b in zip(p, bounds[:-1], bounds[1:]):
+        if a == low:  # lowest class: nearly always the edge itself
+            out[b - GRID[0]] += prob
+        else:
+            out[a + 1 - GRID[0]: b + 1 - GRID[0]] += prob / (b - a)
+    return out
+
+
+def shift(dist, minutes):
+    """Distribution of (X + minutes), clipped to the grid."""
+    out = np.zeros_like(dist)
+    idx = np.clip(np.arange(len(dist)) + int(minutes), 0, len(dist) - 1)
+    np.add.at(out, idx, dist)
+    return out
+
+
+def quantile(dist, q):
+    return int(GRID[np.searchsorted(np.cumsum(dist), q * dist.sum())])
+
+
+def p_late(dist, minutes=6):
+    return float(dist[GRID >= minutes].sum())
+
+
+def p_connection(arrival, departure, slack):
+    """P(arrival delay <= departure delay + slack). Assumes the two trains are independent."""
+    arr_cdf = np.cumsum(arrival)
+    idx = np.arange(len(GRID)) + int(math.floor(slack))
+    ok = np.where(idx < 0, 0.0, arr_cdf[np.clip(idx, 0, len(GRID) - 1)])
+    return float((departure * ok).sum())
+
+
+def summary(dist):
+    return {"late6": round(p_late(dist), 3), "median": max(0, quantile(dist, .5)), "p90": max(0, quantile(dist, .9))}
+
+
+class Predictor:
+    def __init__(self):
+        self.trip = lgb.Booster(model_file=str(MODELS / "trip.txt"))
+        self.live = lgb.Booster(model_file=str(MODELS / "live.txt"))
+        self.meta = json.loads((MODELS / "meta.json").read_text())
+        st = json.loads((MODELS / "stations.json").read_text())
+        self.stations = [{"eva": k, **v} for k, v in st.items()]
+        self._ll = np.radians([[s["lat"], s["lon"]] for s in self.stations])
+        self._ifopt = {}
+        for s in self.stations:
+            if s.get("ifopt"):
+                self._ifopt.setdefault(s["ifopt"], []).append(s["eva"])
+        self.names = {s["eva"]: s["name"] for s in self.stations}
+        self.db = duckdb.connect()
+        for k in ("train", "line", "hour", "route"):
+            self.db.execute(f"create table hist_{k} as select * from '{MODELS}/hist_{k}.parquet'")
+        weight = dict(self.db.execute("select eva, sum(n) from hist_hour group by 1").fetchall())
+        for s in self.stations:
+            s["weight"] = float(weight.get(s["eva"], 0))
+        self.db.execute("create index i1 on hist_train(num, eva)")
+
+    def official(self, stop_id):
+        parts = (stop_id or "").split("_")[-1].split(":")
+        return self._ifopt.get(":".join(parts[:3]), []) if len(parts) >= 3 else []
+
+    def evas(self, lat, lon, stop_id=""):
+        """DB station numbers for a journey planner stop. Big stations have several (e.g. main hall and
+        underground), so return all candidates and let rows() pick the one this train really uses."""
+        a, b = math.radians(lat), math.radians(lon)
+        d = 6371000 * np.hypot(self._ll[:, 0] - a, (self._ll[:, 1] - b) * math.cos(a))
+        near = [self.stations[i]["eva"] for i in np.argsort(d)[:4] if d[i] < 500]
+        return list(dict.fromkeys([*self.official(stop_id), *near]))
+
+    def _pick(self, evas, line, num, dep):
+        def score(e):
+            return self._hist("train", line=line, num=num, eva=e, is_dep=dep)[2], self._hist("line", line=line, eva=e, is_dep=dep)[2]
+        return max(evas, key=score) if evas else ""
+
+    def _hist(self, table, **keys):
+        q = f"select m, l, n from hist_{table} where " + " and ".join(f"{k}=?" for k in keys)
+        return self.db.cursor().execute(q, list(keys.values())).fetchone() or (math.nan, math.nan, 0)
+
+    def _stop_no(self, num, line, eva):
+        r = self.db.cursor().execute("select max(stop_no) from hist_train where num=? and line=? and eva=?", [num, line, eva]).fetchone()
+        return r[0] if r and r[0] else math.nan
+
+    def rows(self, name, short_name, stops):
+        """stops: list of dict(evas, stop_no, when (aware datetime), is_dep)."""
+        line, num = line_key(name), train_number(short_name) or ""
+        cat = m.group(0) if (m := re.match(r"[A-Z]+", line)) else "?"
+        route, out = self._hist("route", line=line), []
+        for s in stops:
+            t: datetime = s["when"].astimezone(BERLIN)
+            dep = int(s["is_dep"])
+            eva = self._pick(s["evas"], line, num, dep)
+            mt, _, nt = self._hist("train", line=line, num=num, eva=eva, is_dep=dep)
+            ml, ll, nl = self._hist("line", line=line, eva=eva, is_dep=dep)
+            mh, lh, nh = self._hist("hour", cat=cat, eva=eva, h=t.hour)
+            f = {"cat": cat_code(line), "is_dep": dep, "stop_no": s.get("stop_no") or self._stop_no(num, line, eva), "minute": t.hour * 60 + t.minute, "dow": t.isoweekday(),
+                 "m_train": mt, "n_train": nt, "m_line": ml, "l_line": ll, "n_line": nl,
+                 "m_hour": mh, "l_hour": lh, "n_hour": nh, "m_route": route[0], "l_route": route[1],
+                 "cur": s.get("cur", 0), "lead": s.get("lead", 0), "stops_ahead": s.get("stops_ahead", 1)}
+            out.append(f)
+        return out
+
+    def before_trip(self, rows):
+        if not rows:
+            return []
+        p = self.trip.predict(np.array([[r[f] for f in BASE] for r in rows], dtype=np.float32), num_threads=2)
+        return [class_to_minutes(x, DELAY_EDGES, -3) for x in p]
+
+    def during_trip(self, rows):
+        if not rows:
+            return []
+        p = self.live.predict(np.array([[r[f] for f in LIVE] for r in rows], dtype=np.float32), num_threads=2)
+        return [shift(class_to_minutes(x, CHANGE_EDGES, -14), r["cur"]) for x, r in zip(p, rows)]

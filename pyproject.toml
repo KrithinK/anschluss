@@ -1,0 +1,12 @@
+[project]
+name = "db-delay-app"
+version = "0.1.0"
+description = "Delay probabilities and live tracking for German train trips"
+requires-python = ">=3.12"
+dependencies = ["fastapi", "uvicorn", "httpx", "lightgbm", "numpy", "duckdb", "pandas", "pyarrow"]
+
+[dependency-groups]
+dev = ["pytest", "scikit-learn"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

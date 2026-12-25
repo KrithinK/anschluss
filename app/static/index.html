@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Anschluss</title>
+<meta name="description" content="Delay odds and live tracking for train trips in Germany">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><h1>Anschluss</h1><nav>
+<button id="tab-search" aria-current="page">Search</button><button id="tab-trips">My trips</button></nav></header>
+<main>
+<section id="view-search">
+  <form id="form" autocomplete="off">
+    <div class="places">
+      <label>From<input id="from" name="from" required placeholder="Station" role="combobox" aria-expanded="false" aria-controls="list-from"></label><ul class="list" id="list-from" role="listbox" hidden></ul>
+      <label>To<input id="to" name="to" required placeholder="Station" role="combobox" aria-expanded="false" aria-controls="list-to"></label><ul class="list" id="list-to" role="listbox" hidden></ul>
+      <button type="button" id="swap" aria-label="Swap stations">⇅</button>
+    </div>
+    <div class="when"><label>Time<input type="datetime-local" id="when"></label>
+      <label>That is my<select id="arrive"><option value="false">departure</option><option value="true">arrival</option></select></label></div>
+    <button class="primary">Find trips</button>
+  </form>
+  <div id="results" aria-live="polite"></div>
+</section>
+<section id="view-trips" hidden><div id="trips"></div></section>
+<section id="view-live" hidden><div id="live"></div></section>
+</main>
+<footer>Odds are estimates, not promises. Always check the station boards.
+Trips and live data: <a href="https://transitous.org/sources/">Transitous</a>, © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>.
+Past delays: Deutsche Bahn (CC BY 4.0) via <a href="https://github.com/piebro/deutsche-bahn-data">deutsche-bahn-data</a>. Not affiliated with Deutsche Bahn.</footer>
+<script src="app.js" type="module"></script>
+</body>
+</html>
