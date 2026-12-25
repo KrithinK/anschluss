@@ -423,7 +423,8 @@ function warn(old, d) {
   const say = [], once = S.cur.warned;
   d.legs.forEach((l, i) => { const o = old.legs[i]; if (!o) return;
     if (l.cancelled && !o.cancelled) say.push(`${short(l.name)} is cancelled`);
-    if (l.from.track && o.from.track && l.from.track !== o.from.track) say.push(`${short(l.name)} now leaves from platform ${l.from.track}`);
+    const part = t => String(t).replace(/\s+[A-Z](\s*-\s*[A-Z])?$/, '');  // '7 D-G' is platform 7
+    if (l.from.track && plat(o.from) && part(l.from.track) !== part(plat(o.from))) say.push(`${short(l.name)} ${o.from.track ? 'now leaves' : 'leaves'} from platform ${l.from.track}${o.from.track ? '' : `, not the usual ${o.from.usual.track}`}`);
     if (l.from.delay - o.from.delay >= 5 && ms(l.from.real) > Date.now()) say.push(`${short(l.name)} now leaves ${l.from.delay} min late`);
     if (l.connection && l.connection.p < .5 && o.connection?.p >= .5) say.push(`Your change to ${short(l.name)} is at risk (${pct(l.connection.p)}%)`);
     const m = mins(l.to.real, Date.now()); if (ms(l.from.real) < Date.now() && m >= 0 && m <= 6 && !once.has(i)) { once.add(i); say.push(`Get off in ${m} min: ${l.to.name}${l.to.track ? `, platform ${l.to.track}` : ''}`); }
