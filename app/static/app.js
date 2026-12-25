@@ -367,7 +367,7 @@ function drawSignal() {
 }
 async function showMap() {
   const c = S.cur; if (!c?.extra.route) return;
-  try { $('#map').classList.add('on'); await drawMap($('#map'), c.extra.route, c.legs); } catch (e) { $('#map').innerHTML = `<p class="note">${esc(e.message)}</p>`; }
+  try { $('#map').classList.remove('on'); $('#map').innerHTML = '<p class="note" role="status">Loading the map…</p>'; await drawMap($('#map'), c.extra.route, c.legs); } catch (e) { $('#map').classList.remove('on'); $('#map').innerHTML = `<p class="note">${esc(e.message)}</p><button class="btn" id="showmap">Try again</button>`; }
 }
 function scrub(box, x) {
   const c = S.cur, i = +box.closest('[data-sig]').dataset.sig, r = c.extra.route[i], a = r.parts[0].from, b = r.parts.at(-1).to, t = a + Math.max(0, Math.min(1, x)) * (b - a), p = r.parts.find(p => t >= p.from && t <= p.to) ?? r.parts[0];

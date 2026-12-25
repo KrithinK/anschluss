@@ -6,8 +6,8 @@ const dark = () => getComputedStyle(document.documentElement).colorScheme === 'd
 
 function load() {
   return lib ??= new Promise((ok, no) => {
-    const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'vendor/maplibre-gl.css'; document.head.append(l);
-    const s = document.createElement('script'); s.src = 'vendor/maplibre-gl.js'; s.onload = () => ok(window.maplibregl); s.onerror = () => { lib = null; no(new Error('The map did not load.')); }; document.head.append(s);
+    const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'vendor/maplibre-gl.css?v=5.6.0'; document.head.append(l);
+    const s = document.createElement('script'); s.src = 'vendor/maplibre-gl.js?v=5.6.0'; s.onload = () => ok(window.maplibregl); s.onerror = () => { lib = null; s.remove(); no(new Error('The map did not load. The connection may be too weak.')); }; document.head.append(s);
   });
 }
 /* Position along the coverage pieces at a moment in time */
@@ -26,21 +26,28 @@ const shape = routes => routes.type ? routes : {type: 'FeatureCollection', featu
 export function recolour(routes) { way = shape(routes); map?.getSource('way')?.setData(way); }
 
 export async function drawMap(box, routes, legs) {
-  const gl = await load(), still = matchMedia('(prefers-reduced-motion:reduce)').matches;
-  closeMap(); way = null; box.textContent = '';
+  const gl = await load();
+  closeMap(); way = null; box.textContent = ''; box.classList.add('on');
   const bounds = new gl.LngLatBounds();
   routes.forEach(r => r?.parts.forEach(p => p.points.forEach(q => bounds.extend(q))));
   if (bounds.isEmpty()) throw new Error('No map for this trip.');
-  const m = map = new gl.Map({container: box, style: `https://tiles.openfreemap.org/styles/${dark() ? 'dark' : 'positron'}`, bounds, fitBoundsOptions: {padding: 46}, attributionControl: {compact: true}, cooperativeGestures: matchMedia('(pointer:coarse)').matches});
+  let m; try { m = map = new gl.Map({container: box, style: {version: 8, sources: {}, layers: [{id: 'bg', type: 'background', paint: {'background-color': css('--sink')}}]}, bounds, fitBoundsOptions: {padding: 46}, attributionControl: {compact: true}, cooperativeGestures: matchMedia('(pointer:coarse)').matches}); }
+  catch { map = null; throw new Error('This browser cannot draw the map (WebGL is off or missing).'); }
   m.addControl(new gl.NavigationControl({showCompass: false}), 'top-right');
-  m.on('load', () => {
-    if (m !== map) return;
+  // The route comes first, on a plain background. The street map slips in underneath once it has arrived.
+  let first = true;
+  m.on('error', e => console.warn('map', e.error?.message));
+  m.on('style.load', () => {
+    if (m !== map || m.getSource('way')) return;
     m.addSource('way', {type: 'geojson', data: way = shape(way ?? routes)});
     const wide = ['interpolate', ['linear'], ['zoom'], 5, 4, 12, 7], round = {'line-cap': 'round', 'line-join': 'round'};
     m.addLayer({id: 'edge', type: 'line', source: 'way', layout: round, paint: {'line-color': css('--card'), 'line-width': ['interpolate', ['linear'], ['zoom'], 5, 8, 12, 12]}});
     m.addLayer({id: 'way', type: 'line', source: 'way', filter: ['>=', ['get', 'level'], 1], layout: round, paint: {'line-width': wide, 'line-color': ['match', ['get', 'level'], 3, css('--sig3'), 2, css('--sig2'), 1, css('--sig1'), css('--soft')]}});
     m.addLayer({id: 'none', type: 'line', source: 'way', filter: ['<', ['get', 'level'], 1], paint: {'line-width': wide, 'line-dasharray': [1, 1], 'line-color': ['match', ['get', 'level'], 0, css('--sig0'), css('--soft')]}});
-    if (!still) m.fitBounds(bounds, {padding: 46, duration: 900});
+    if (!first) return;
+    first = false;
+    fetch(`https://tiles.openfreemap.org/styles/${dark() ? 'dark' : 'positron'}`).then(r => r.ok ? r.json() : Promise.reject(new Error(r.status)))
+      .then(st => { if (m === map) m.setStyle(st, {diff: false}); }).catch(e => console.warn('no street map', e.message));
   });
   const side = lon => lon > bounds.getCenter().lng ? 'pin left' : 'pin';  // keep names inside the map
   legs.forEach((l, i) => {

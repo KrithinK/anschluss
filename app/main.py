@@ -13,6 +13,7 @@ from typing import Literal
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -56,6 +57,21 @@ async def lifespan(_):
 
 
 app = FastAPI(title="DB delay app", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
+
+
+class Whole:
+    """Always send complete files: a resumed download must not mix compressed and plain bytes."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            scope = {**scope, "headers": [h for h in scope["headers"] if h[0] not in (b"range", b"if-range")]}
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(Whole)
 
 
 def ts(s):

@@ -1,5 +1,5 @@
 // Network first, so updates show up at once. Fonts and the map library never change, so those come from the cache.
-const C = 'v4';
+const C = 'v5';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== C).map(x => caches.delete(x)))).then(() => clients.claim())));
 self.addEventListener('fetch', e => {
