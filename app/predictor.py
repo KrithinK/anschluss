@@ -2,6 +2,7 @@
 import json
 import math
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -71,7 +72,7 @@ class Predictor:
             if s.get("ifopt"):
                 self._ifopt.setdefault(s["ifopt"], []).append(s["eva"])
         self.names = {s["eva"]: s["name"] for s in self.stations}
-        self.db = store.delays()
+        self.db, self.lock = store.delays(), threading.Lock()
         weight = dict(self.db.execute("select eva, sum(n) from hist_hour group by 1").fetchall())
         for s in self.stations:
             s["weight"] = float(weight.get(s["eva"], 0))
@@ -93,12 +94,17 @@ class Predictor:
             return self._hist("train", line=line, num=num, eva=e, is_dep=dep)[2], self._hist("line", line=line, eva=e, is_dep=dep)[2]
         return max(evas, key=score) if evas else ""
 
+    def _one(self, q, values):
+        """First row. Requests run in several threads, and sharing the connection without the lock mixes up their answers."""
+        with self.lock:
+            return self.db.execute(q, values).fetchone()
+
     def _hist(self, table, **keys):
         q = f"select m, l, n from hist_{table} where " + " and ".join(f"{k}=?" for k in keys)
-        return self.db.cursor().execute(q, list(keys.values())).fetchone() or (math.nan, math.nan, 0)
+        return self._one(q, list(keys.values())) or (math.nan, math.nan, 0)
 
     def _stop_no(self, num, line, eva):
-        r = self.db.cursor().execute("select max(stop_no) from hist_train where num=? and line=? and eva=?", [num, line, eva]).fetchone()
+        r = self._one("select max(stop_no) from hist_train where num=? and line=? and eva=?", [num, line, eva])
         return r[0] if r and r[0] else math.nan
 
     def rows(self, name, short_name, stops):
