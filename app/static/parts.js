@@ -16,6 +16,7 @@ export const lateTone = m => m >= 15 ? 'bad' : m >= 6 ? 'mid' : 'good';
 export const short = n => n.replace(/ \(.*/, '');
 
 const I = {
+  food: 'M5 3v5a2.5 2.5 0 005 0V3M7.500 3v18M17 21V3c-2 1-3 4-3 8h3',
   seat: 'M7 4v9h8M7 17h10M15 13v7M7 17v3', stairs: 'M4 19h4v-4h4v-4h4V7h4', lift: 'M6 4h12v16H6zM9.5 10l2.5-3 2.5 3M9.5 14l2.5 3 2.5-3', escalator: 'M3 18h4L17 7h4M9 8V5M9 5l-2 2M9 5l2 2',
   people: 'M9 11a3 3 0 100-6 3 3 0 000 6zM3 20c0-4 2.5-6 6-6s6 2 6 6M16 5.5a3 3 0 010 5M18 14.5c2 .8 3 2.7 3 5.5', signal: 'M5 19v-3M10 19v-7M15 19V9M20 19V5',
   platform: 'M4 18h16M7 14h10V6a2 2 0 00-2-2H9a2 2 0 00-2 2zM7 10h10', stops: 'M7 4v16M7 6h.01M7 12h.01M7 18h.01M12 6h7M12 12h7M12 18h7', back: 'M15 5l-7 7 7 7', down: 'M6 9l6 6 6-6',

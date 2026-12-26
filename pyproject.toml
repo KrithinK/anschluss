@@ -12,6 +12,7 @@ dependencies = [
     "duckdb",
     "pillow>=13.0.0",
     "rapidfuzz>=4.0.1",
+    "opening-hours-py>=2.1.6",
 ]
 
 [dependency-groups]

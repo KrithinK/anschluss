@@ -297,7 +297,7 @@ setInterval(() => {
     });
     placeAll();
   }
-  follow(); mark();
+  follow(); mark(); drawFood();
 }, 1000);
 
 /* What matters right now, in one line */
@@ -372,6 +372,12 @@ function fits(l) {
   return mine.ticket === 'd' && /^(ICE?)\b|^IC\d/.test(l.name) ? `<p class="notice good">${icon('star')}<span><b>Deutschland-Ticket valid here,</b> 2nd class only</span></p>` : '';
 }
 const legend = r => `<ul class="legend">${[3, 2, 1, 0].map(l => `<li><i class="s${l}"></i>${levels(r.network)[l]}</li>`).join('')}</ul>`;
+/* A station name you can tap to find something to eat, as long as it still helps on this trip */
+const last = l => Math.max(1, (l.stops?.length ?? 0) - 1), when = s => ms(s.real || s.sched);
+function eat(l, i, k) {
+  const s = k === 0 ? l.from : k === last(l) ? l.to : l.stops[k], next = S.cur.data.legs[i + 1], until = k === 0 ? when(l.from) : k < last(l) ? when(s.dep) : next ? when(next.from) : 1 / 0;
+  return l.cancelled || s.cancelled || until <= Date.now() ? esc(s.name) : `<button class="eat" data-food="${i}:${k}" aria-label="${esc(s.name)}, find food nearby">${esc(s.name)}${icon('food')}</button>`;
+}
 const riding = l => ms(l.from.real) <= Date.now() && ms(l.to.real) > Date.now();
 /* The line shows stations and nothing else: which train, where it is now, and the stops */
 function leg(l, i, d) {
@@ -381,14 +387,14 @@ function leg(l, i, d) {
   const where = l.cancelled ? '<b class="badt">Cancelled</b>' : c.stale && !c.failed ? 'Getting live data…' : l.missing ? 'No live data right now' : !l.live ? 'No live data yet, using past trips'
     : p?.started ? run || gone ? late : `${late}, last seen at ${esc(p.stop)}` : p?.delay > 0 ? `${late} before it starts` : 'Not left its first station yet';
   return `<li class="leg ${l.cancelled ? 'dead' : ''} ${gone ? 'gone' : ''}" style="--n:${i};--at:${along(l)}">
-    <div class="stop">${clock(l.from)}<h3>${esc(l.from.name)}</h3>${track(l.from)}</div>
+    <div class="stop">${clock(l.from)}<h3>${eat(l, i, 0)}</h3>${track(l.from)}</div>
     <div class="ride"><i class="wire ${run ? 'going' : ''}" aria-hidden="true"></i><div class="body">
       <div class="top"><p class="name"><b>${esc(short(l.name))}</b>${l.headsign ? `<span>to ${esc(l.headsign)}</span>` : ''}</p>${mids.length ? `<button class="toggle" data-fold="${key}" aria-expanded="${open}" aria-controls="${key}">${mids.length} stop${mids.length > 1 ? 's' : ''}${icon('down')}</button>` : ''}</div>
       <p class="where">${where}${going ? ` <span class="go">${going}</span>` : ''}</p>
       ${(l.alerts || []).map((a, k) => notice(`alert${i}-${k}`, esc(a))).join('')}${gone ? '' : fits(l)}
-      ${mids.length ? `<div class="fold ${open ? 'open' : ''}" id="${key}"><div ${open ? '' : 'inert'}><ol class="mids">${mids.map(s => `<li class="${s.passed ? 'done' : ''}"><div class="when">${[['arr', s.arr], ['dep', s.dep]].map(([k, t]) => t.sched || t.real ? `<p><small>${k}</small>${clock({...t, cancelled: s.cancelled})}</p>` : '').join('')}</div><div class="where-at"><span>${esc(s.name)}</span>${track(s.dep) || (l.rail ? '<small>Platform not known</small>' : '')}</div></li>`).join('')}</ol></div></div>` : ''}
+      ${mids.length ? `<div class="fold ${open ? 'open' : ''}" id="${key}"><div ${open ? '' : 'inert'}><ol class="mids">${mids.map((s, m) => `<li class="${s.passed ? 'done' : ''}"><div class="when">${[['arr', s.arr], ['dep', s.dep]].map(([k, t]) => t.sched || t.real ? `<p><small>${k}</small>${clock({...t, cancelled: s.cancelled})}</p>` : '').join('')}</div><div class="where-at"><span>${eat(l, i, m + 1)}</span>${track(s.dep) || (l.rail ? '<small>Platform not known</small>' : '')}</div></li>`).join('')}</ol></div></div>` : ''}
     </div></div>
-    <div class="stop end">${clock(l.to)}<h3>${esc(l.to.name)}</h3>${track(l.to)}</div></li>`;
+    <div class="stop end">${clock(l.to)}<h3>${eat(l, i, last(l))}</h3>${track(l.to)}</div></li>`;
 }
 function extras(d) {
   const c = S.cur, x = c.extra;
@@ -408,7 +414,7 @@ function change(l, i, d) {
   const c = l.connection, p = d.legs[i - 1], now = Date.now(), done = ms(l.from.real) < now, live = mins(l.from.real || l.from.sched, p.to.real || p.to.sched), b = S.cur.extra.boarding?.[i - 1];
   const say = c.p === 0 ? 'This change does not work any more' : `${live} min to change${live !== c.gap ? ` (planned ${c.gap})` : ''}, ${b?.same ? 'same platform' : `about ${Math.max(1, c.walk)} min on foot`}`;
   return `<li class="change ${tone(c.p)}" style="--n:${i}">${ring(c.p, 'mid')}<div><h3>${done ? 'Changed at' : 'Change at'} ${esc(l.from.name)}</h3><p>${say}</p></div>
-    ${done ? '' : `<div class="pair">${ms(p.from.real || p.from.sched) > now ? `<button class="btn" data-swap="earlier" data-at="${i}">${icon('earlier')}Arrive earlier</button>` : ''}<button class="btn" data-swap="later" data-at="${i}">Leave later${icon('later')}</button></div>`}</li>`;
+    ${done ? '' : `<div class="pair">${ms(p.from.real || p.from.sched) > now ? `<button class="btn" data-swap="earlier" data-at="${i}">${icon('earlier')}Arrive earlier</button>` : ''}<button class="btn" data-swap="later" data-at="${i}">Leave later${icon('later')}</button><button class="btn" data-food="${i}:0">${icon('food')}Food</button></div>`}</li>`;
 }
 function drawTrip() {
   const c = S.cur, d = c.data; if (!d) return;
@@ -483,6 +489,53 @@ function pick(t) {
   history.replaceState(null, '', '#/trip/' + pack(legs)); route();
   toast('Trip changed', 'Undo', () => { if (old.id) { const s = trips.find(x => x.id === old.id); if (s) { s.legs = old.legs; store.set('trips', trips); } } history.replaceState(null, '', '#/trip/' + pack(old.legs)); route(); });
 }
+/* Food near a stop: how long it takes there and back, and whether your train still works out */
+const BUY = {bakery: 4, shop: 5, cafe: 6, meal: 8}, KINDS = {'': 'All', bakery: 'Bakeries', meal: 'Meals', cafe: 'Cafés', shop: 'Shops'}, ONE = {bakery: 'Bakery', meal: 'Takeaway', cafe: 'Café', shop: 'Shop'};
+/* What you do at this stop: wait for the first train, change, pass through or arrive */
+function pause(i, k) {
+  const L = S.cur.data.legs, l = L[i], n = last(l), now = Date.now();
+  if (k === n && L[i + 1]) { i++; k = 0; }
+  if (k === 0 && i) { const a = L[i - 1].to, b = L[i].from; return {kind: 'change', at: a, back: b, start: Math.max(now, when(a)), dep: when(b), walk: L[i].connection?.walk, track: b.track}; }
+  if (k === 0) return {kind: 'start', at: l.from, start: now, dep: when(l.from), track: l.from.track};
+  if (k === n) return {kind: 'end', at: l.to, start: Math.max(now, when(l.to))};
+  const s = l.stops[k]; return {kind: 'mid', at: {...s.arr, name: s.name}, start: Math.max(now, when(s.arr)), dep: when(s.dep)};
+}
+const spot = s => ({name: s.name, lat: s.lat, lon: s.lon, stopId: s.stopId ?? null});
+async function food(i, k) {
+  const c = S.cur, p = pause(i, k), f = {i, k, kind: '', all: false, key: `${i}:${k}`};
+  sheet.innerHTML = `<div class="grip"></div><button class="icon close" data-act="close" aria-label="Close">${icon('x')}</button><h2 id="sheet-title">Food near ${esc(p.at.name)}</h2><p id="pause"></p><div id="places" class="opts"><div class="busy"><i></i></div><div class="ghost"></div><div class="ghost"></div></div>`;
+  sheet.food = f; sheet.showModal(); drawFood();
+  const from = p.kind === 'start' ? Math.max(p.start, p.dep - 18e5) : p.start;  // most people come to the station half an hour before at most
+  try {
+    const d = await api('/api/food', {at: spot(p.at), back: p.back ? spot(p.back) : null, when: new Date(from).toISOString(), after: p.dep ? new Date(p.dep).toISOString() : null, goal: p.kind === 'end' ? null : spot(c.data.legs.at(-1).to), ticket: mine.ticket});
+    if (sheet.food === f && S.cur === c) { Object.assign(f, d); drawFood(); }
+  } catch (e) { if (sheet.food === f) $('#places').innerHTML = `<p class="note" role="alert">${esc(e.message)}</p><button class="btn" data-food="${f.key}">Try again</button>`; }
+}
+/* What going there means for the trip: a note on the place, or a heading shared by all places with the same outcome */
+function detour(x, p, f) {
+  const need = x.out + BUY[x.kind] * 60 + x.back, ready = p.start + need * 1000, spare = Math.floor((p.dep - ready) / 6e4);
+  if (x.open === false) return {head: 'Closed when you get there'};
+  if (p.kind === 'end') return {};
+  if (spare >= 2) return {note: p.kind === 'start' ? `<b class="goodt">Go by ${fmt((p.dep - need * 1000) / 1000 - 120)}</b> at the latest` : `<b class="${spare >= 5 ? 'good' : 'mid'}t">${spare >= 5 ? 'Fits' : 'Tight'}, ${spare} min to spare</b>`};
+  const t = f.later.find(t => ms(t.leave) >= ready && ms(t.dep) > p.dep), end = S.cur.data.legs.at(-1).to, more = t && Math.round((ms(t.arr) - when(end)) / 6e4), lost = p.kind === 'mid' ? '' : 'You would miss your train. ';
+  return {head: t ? `${lost}${lost ? 'Next one' : 'Go on'} at ${fmt(t.dep)}: ${more > 0 ? `${span(more)} later` : 'no later'} at ${esc(end.name)}`: `${lost}No train found after that`, sub: t ? `With ${t.names.map(n => esc(short(n))).join(', then ')}${t.track ? ` from platform ${esc(t.track)}` : ''}` : ''};
+}
+const openText = x => x.open ? x.until ? `open until ${fmt(x.until)}` : 'open' : x.open === false ? x.opens ? `opens ${fmt(x.opens)}` : 'closed' : x.holiday ? 'holiday hours not known' : 'hours not known';
+function drawFood() {
+  const f = sheet.food; if (!f || !S.cur?.data) return;
+  const p = pause(f.i, f.k), free = Math.max(0, Math.floor((p.dep - p.start) / 6e4)), put = (el, html) => { if (el && el.dataset.now !== html) { el.dataset.now = html; el.innerHTML = html; } };
+  put($('#pause'), p.kind === 'end' ? `You arrive at ${fmt(p.start / 1000)}.` : p.kind === 'start' ? `Your train leaves at ${fmt(p.dep / 1000)}${p.track ? ` from platform ${esc(p.track)}` : ''}.`
+    : p.kind === 'change' ? `You have ${free} min between your trains.${p.walk ? ` Going straight to ${p.track ? `platform ${esc(p.track)}` : 'the next one'} takes about ${p.walk} min.` : ''}` : `Your train stops here ${free ? `for ${free} min` : 'only briefly'}. Getting off for food means taking a later one.`);
+  if (!f.places) return;
+  const kinds = Object.keys(KINDS).filter(k => !k || f.places.some(x => x.kind === k)), some = f.places.filter(x => !f.kind || x.kind === f.kind).sort((a, b) => (a.open === false) - (b.open === false) || a.out + a.back + BUY[a.kind] * 60 - b.out - b.back - BUY[b.kind] * 60), shown = f.all ? some : some.slice(0, 8);
+  let group = '';
+  const row = x => { const total = Math.ceil((x.out + x.back) / 60) + BUY[x.kind], go = Math.ceil(x.out / 60), end = p.kind === 'end', {head = '', sub = '', note} = detour(x, p, f), top = head && head !== group ? `<h3 class="fate">${head}${sub ? `<span>${sub}</span>` : ''}</h3>` : ''; group = head;
+    return `${top}<a class="opt bite ${x.open === false ? 'shut' : ''}" href="https://www.google.com/maps/dir/?api=1&destination=${x.lat},${x.lon}&travelmode=walking" target="_blank" rel="noopener noreferrer"><span class="what"><b>${esc(x.name || ONE[x.kind])}</b><span>${x.name ? `${ONE[x.kind]}, ` : ''}${openText(x)}</span>${note ? `<span class="so">${note}</span>` : ''}</span><span class="took"><b>${end ? go : total} min</b><small>${end ? 'on foot' : `${go} there, ${Math.ceil(x.back / 60)} back`}</small></span></a>`; };
+  put($('#places'), !f.places.length ? '<p class="note">No food places on the map within 15 minutes on foot.</p>' : `${kinds.length > 2 ? `<fieldset class="seg fit"><legend class="hide">Kind of food</legend>${kinds.map(k => `<label><input type="radio" name="foodkind" value="${k}" data-foodkind ${f.kind === k ? 'checked' : ''}><span>${KINDS[k]}</span></label>`).join('')}</fieldset>` : ''}${shown.map(row).join('')}${some.length > shown.length ? `<button class="btn" data-act="allfood">Show ${some.length - shown.length} more</button>` : ''}
+    <p class="fine">${p.kind === 'end' ? '' : `Times include ${BUY.bakery} to ${BUY.meal} min to buy, which is a guess. ${f.later.length ? 'If your ticket is only valid on your booked train, you can’t switch to a later one. ' : ''}`}Tap a place for the way there. Places and hours: OpenStreetMap.</p>`);
+}
+sheet.addEventListener('close', () => { sheet.food = null; });
+sheet.addEventListener('change', e => { if (e.target.matches('[data-foodkind]')) { sheet.food.kind = e.target.value; sheet.food.all = false; drawFood(); $('[data-foodkind]:checked')?.focus({preventScroll: true}); } });
 sheet.onclick = e => { if (e.target === sheet) sheet.close(); };
 
 /* ---------- small helpers ---------- */
@@ -513,7 +566,7 @@ function warn(old, d) {
   if (document.hidden && 'Notification' in window && Notification.permission === 'granted') navigator.serviceWorker?.ready.then(r => r.showNotification('Your trip', {body: say.join('\n'), icon: 'icon.svg', tag: 'trip'})); else toast(say.join('. '));
 }
 const acts = {
-  close: () => sheet.close(), refresh, anyticket: () => setTicket('any'), again: () => { S.loading = true; drawResults(); load(); },
+  close: () => sheet.close(), allfood: () => { sheet.food.all = true; drawFood(); }, refresh, anyticket: () => setTicket('any'), again: () => { S.loading = true; drawResults(); load(); },
   next: e => { e.disabled = true; e.textContent = 'Loading…'; load(S.next, 'next'); }, previous: e => { e.disabled = true; e.textContent = 'Loading…'; load(S.previous, 'previous'); },
   follow: () => { const c = S.cur; if (c.id) { trips = trips.filter(t => t.id !== c.id); store.del('snap:' + c.id); c.id = null; toast('Trip removed'); } else { c.id = Date.now().toString(36); trips.push({id: c.id, legs: c.legs}); if (c.data) store.set('snap:' + c.id, c.data); toast('Saved in My trips'); } store.set('trips', trips); badge(); drawTrip(); },
   share: async () => { const url = location.href, title = document.title; try { if (navigator.share) await navigator.share({title, url}); else { await navigator.clipboard.writeText(url); toast('Link copied'); } } catch (e) { if (e.name !== 'AbortError') toast('Could not share. Copy the address of this page instead.'); } },
@@ -534,6 +587,7 @@ document.addEventListener('click', e => {
   if (b = q('[data-act]')) acts[b.dataset.act](b);
   else if (b = q('[data-fold]')) { const k = b.dataset.fold, open = !S.cur.open.has(k); S.cur.open[open ? 'add' : 'delete'](k); b.setAttribute('aria-expanded', open); const box = document.getElementById(b.getAttribute('aria-controls')); if (box) { box.classList.toggle('open', open); box.firstElementChild.inert = !open; } }
   else if (b = q('[data-tile]')) { const k = b.dataset.tile; S.cur.tile = S.cur.tile === k ? '' : k; $$('[data-tile]').forEach(t => { const on = t.dataset.tile === S.cur.tile, box = t.nextElementSibling; t.setAttribute('aria-expanded', on); box.hidden = !on; box.classList.toggle('pop', on); }); }
+  else if (b = q('[data-food]')) { if (sheet.open) sheet.close(); setTimeout(() => food(...b.dataset.food.split(':').map(Number))); }
   else if (b = q('[data-swap]')) swap(b.dataset.swap, +b.dataset.at);
   else if (b = q('[data-pick]')) pick(sheet.options[b.dataset.pick]);
   else if (b = q('[data-del]')) { const gone = trips.find(t => t.id === b.dataset.del); trips = trips.filter(t => t !== gone); store.set('trips', trips); badge(); const re = () => S.view === 'home' ? drawHome() : drawTrips(); re(); toast('Trip removed', 'Undo', () => { trips.push(gone); store.set('trips', trips); badge(); re(); }); }

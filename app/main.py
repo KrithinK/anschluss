@@ -21,6 +21,7 @@ from .boards import Boards
 from .boarding import Platforms, advise
 from .coverage import NETWORKS, WHY, Coverage
 from .features import line_key, train_number
+from .food import around, close_by, hours
 from .geo import along, cumulative, decode
 from .history import History
 from .names import Finder
@@ -202,11 +203,11 @@ def tickets(l):
     return covers(l.get("displayName") or l.get("routeShortName") or "", train_number(l.get("tripShortName") or ""), l.get("agencyName"), *((nice(l[k]), l[k].get("stopId")) for k in ("from", "to")))
 
 
-async def find(a, b, when, arrive, cursor, ticket):
+async def find(a, b, when, arrive, cursor, ticket, n=5):
     """Trips the chosen ticket covers. The planner only filters by kind of train, so ask for more and sort out the rest."""
     local = f",{LOCAL}" if a.get("door") or b.get("door") else ""  # an address may need a bus or tram first
     if ticket == "any":
-        return await plan_between(a, b, when, arrive, cursor, modes=MODES + local)
+        return await plan_between(a, b, when, arrive, cursor, modes=MODES + local, n=n)
     # A search over all trains hides slow regional ones behind the ICE, so the Deutschland-Ticket needs its own.
     # The second one adds IC and ICE sections open to it, and regional trains filed under long distance.
     kinds = [REGIONAL, MODES] if ticket == "d" else [MODES]
@@ -654,6 +655,60 @@ async def signal(t, stops, a, b, network=None, name=""):
     weak = [w for w in weak if w["to"] - w["from"] >= 45]
     return {"network": network, "km": round((ds[b] - ds[a]) / 1000), "parts": parts, "weak": weak, "good": share(lv >= 3), "ok": share(lv == 2), "poor": share((lv == 0) | (lv == 1)),
             "abroad": share(~known), "tunnel": share(why == WHY.index("tunnel")), "measured": bool(S["c"].phones), "stops": [{"name": nice(s), "lat": s["lat"], "lon": s["lon"], "arr": s.get("arrival"), "at": s.get("departure") or s.get("arrival")} for s in stops[a:b + 1]]}
+
+
+class Spot(BaseModel):
+    name: str = ""
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    stopId: str | None = None
+
+
+class Food(BaseModel):
+    at: Spot  # where you get off, or wait
+    back: Spot | None = None  # where the next train leaves, if that is another platform
+    when: datetime  # when you can start walking
+    goal: Spot | None = None  # end of the trip, to look for trains after the break
+    after: datetime | None = None  # only trains after this moment are of use
+    ticket: Ticket = "any"
+
+
+@app.post("/api/food")
+async def food(q: Food):
+    """Places to eat near a stop with the way there and back, and the trains you could take afterwards."""
+    if q.when.tzinfo is None or (q.after and q.after.tzinfo is None):
+        raise HTTPException(422, "The time needs a time zone.")
+    found = await around(S["osm"].client, q.at.lat, q.at.lon)
+    if found is None:
+        raise HTTPException(502, "The map with food places did not answer. Please try again in a moment.")
+    near, here, there = close_by(found, q.at.lat, q.at.lon), (q.at.lat, q.at.lon), (q.back or q.at)
+    spots = [(p["lat"], p["lon"]) for p in near]
+
+    async def later():
+        if not q.goal:
+            return []
+        try:
+            r = await find(place(q.at), place(q.goal), zulu(max(q.when + timedelta(minutes=4), q.after or q.when)), False, None, q.ticket, 10)
+        except Upstream:
+            return []
+        out = []
+        for it in r.get("itineraries", []):
+            legs = [l for l in it["legs"] if l["mode"] != "WALK"]
+            if legs and not any(l.get("cancelled") for l in legs):
+                out.append({"leave": it["startTime"], "dep": legs[0]["startTime"], "arr": it["endTime"], "names": [title(l) for l in legs], "track": label(legs[0]["from"].get("track"))})
+        return sorted(out, key=lambda o: ts(o["arr"]))
+    try:
+        out, back, trains = await asyncio.gather(S["t"].reach(here, spots), S["t"].reach((there.lat, there.lon), spots, True), later()) if spots else ([], [], [])
+    except Upstream as e:
+        raise HTTPException(502, str(e))
+
+    def view():
+        rows = []
+        for p, a, b in zip(near, out, back):
+            if a is not None and b is not None and a <= 900:
+                rows.append({k: p[k] for k in ("name", "kind", "lat", "lon")} | {"out": round(a), "back": round(b)} | hours(p["hours"], q.when + timedelta(seconds=a)))
+        return sorted(rows, key=lambda r: r["out"] + r["back"])
+    return {"places": await asyncio.to_thread(view), "later": trains}
 
 
 @app.post("/api/platform")

@@ -71,6 +71,12 @@ class Transitous:
             return leg["duration"] / 60, leg.get("distance", 0), leg.get("steps", [])
         return None
 
+    async def reach(self, one, many, back=False):
+        """Seconds on foot from one spot to many others (or back from them); None where there is no way."""
+        spot = lambda p: f"{p[0]:.6f};{p[1]:.6f}"
+        r = (await self._get("v1/one-to-many", 86400, one=spot(one), many=",".join(map(spot, many)), mode="WALK", max=1200, maxMatchingDistance=100, arriveBy=str(back).lower()))[1]
+        return [x.get("duration") for x in r]
+
     async def board(self, stop, when, arrivals, n=40):
         """Trains arriving at (or leaving from) a station before the given time."""
         p = dict(stopId=stop, time=when, n=n, arriveBy=str(arrivals).lower(), direction="EARLIER", radius=200, mode="RAIL")

@@ -81,6 +81,7 @@ The first start unpacks the bundled tables into `data/cache/` (about 450 MB) and
 - `app/history.py` answers "how was this train last week" and "which platform does it usually have" from `data/recent/`.
   In a test on 830,000 stops, the platforms of the days before matched the next day's plan 99% of the time.
 - `app/boards.py` reads DB's Timetables API, if there is a key
+- `app/food.py` finds bakeries, takeaways, cafés and shops near a stop in OpenStreetMap and reads their opening hours. The walk there and back comes from Transitous.
 - `app/boarding.py` compares the walk to the next train with the platform outline from OpenStreetMap.
   Maps of 140 busy stations are bundled; others are looked up once, which can take a minute.
 - `app/coverage.py` rates the signal. It starts with the regulator's 100 m coverage grid and lowers the rating at the edge of covered areas, where phones
