@@ -738,4 +738,13 @@ async def boarding(q: Saved):
     return await per_leg(q.legs, work)
 
 
-app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))
+class Site(StaticFiles):
+    """Browsers must ask for a newer page every time (a short "not changed" is the usual answer). Fonts and the map library stay saved."""
+    def file_response(self, full_path, *args, **kw):
+        r = super().file_response(full_path, *args, **kw)
+        if not {"fonts", "vendor"} & set(Path(full_path).parts):
+            r.headers["Cache-Control"] = "no-cache"
+        return r
+
+
+app.mount("/", Site(directory=Path(__file__).parent / "static", html=True))

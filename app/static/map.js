@@ -1,5 +1,5 @@
 // Route map: line coloured by mobile coverage, stations, and where the train should be now.
-import {ms, esc} from './parts.js';
+import {ms, esc} from './parts.js?v=2';
 let way, lib, map, marks = [], train, probe;
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const dark = () => getComputedStyle(document.documentElement).colorScheme === 'dark';
