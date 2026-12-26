@@ -220,8 +220,14 @@ function openTrip(arg) {
 function details() {
   const c = S.cur, body = {legs: c.legs};
   const get = (name, url) => api(url, body).then(d => { if (S.cur !== c) return; c.extra[name] = d.legs; drawTrip(); }).catch(() => { if (S.cur === c) { c.extra[name] = c.legs.map(() => null); drawTrip(); } });
-  get('platform', '/api/platform'); get('boarding', '/api/boarding'); network(c);
+  get('platform', '/api/platform'); get('boarding', '/api/boarding'); network(c); timings(c);
 }
+/* The next direct trains between the same two stops */
+async function timings(c = S.cur) {
+  c.alsoAt = Date.now();
+  try { const d = await api('/api/also', {legs: c.legs, ticket: mine.ticket}); if (S.cur === c) { c.extra.also = d.legs; drawTrip(); drawAlso(); } } catch {}
+}
+const nexts = i => (S.cur.extra.also?.[i]?.trips ?? []).filter(t => when(t.legs[0].from) > Date.now() && ms(t.legs[0].from.sched) >= ms(S.cur.data.legs[i].from.sched));
 /* Coverage for your own network, or how many networks work when none is picked */
 async function network(c = S.cur) {
   const want = mine.network, had = c.extra.route, on = document.activeElement?.name, back = () => on?.startsWith('network') && $(`[name="${on}"]:checked`)?.focus({preventScroll: true}); c.asking = true;
@@ -252,6 +258,7 @@ async function refresh() {
   }
   if (S.cur !== c) return;
   if (c.data) drawTrip(); follow();
+  if (Date.now() - c.alsoAt > 3e5) timings(c);
   if (c.data && c.extra.route && sigTimes() !== c.sigTimes) { const on = document.activeElement?.closest?.('#signal') && document.activeElement.name; drawSignal(); if (on) $(`#signal [name="${on}"]:checked`)?.focus({preventScroll: true}); }
   S.timer = setTimeout(refresh, c.failed ? 20000 : EVERY);
 }
@@ -297,7 +304,7 @@ setInterval(() => {
     });
     placeAll();
   }
-  follow(); mark(); drawFood();
+  follow(); mark(); drawFood(); drawAlso();
 }, 1000);
 
 /* What matters right now, in one line */
@@ -391,6 +398,7 @@ function leg(l, i, d) {
     <div class="ride"><i class="wire ${run ? 'going' : ''}" aria-hidden="true"></i><div class="body">
       <div class="top"><p class="name"><b>${esc(short(l.name))}</b>${l.headsign ? `<span>to ${esc(l.headsign)}</span>` : ''}</p>${mids.length ? `<button class="toggle" data-fold="${key}" aria-expanded="${open}" aria-controls="${key}">${mids.length} stop${mids.length > 1 ? 's' : ''}${icon('down')}</button>` : ''}</div>
       <p class="where">${where}${going ? ` <span class="go">${going}</span>` : ''}</p>
+      ${gone || !nexts(i).length ? '' : `<button class="also" data-also="${i}">${icon('clock')}<span>Also at ${nexts(i).filter(t => !t.legs[0].cancelled).slice(0, 3).map(t => `<b>${fmt(t.legs[0].from.sched)}</b>`).join(', ')}</span>${icon('down')}</button>`}
       ${(l.alerts || []).map((a, k) => notice(`alert${i}-${k}`, esc(a))).join('')}${gone ? '' : fits(l)}
       ${mids.length ? `<div class="fold ${open ? 'open' : ''}" id="${key}"><div ${open ? '' : 'inert'}><ol class="mids">${mids.map((s, m) => `<li class="${s.passed ? 'done' : ''}"><div class="when">${[['arr', s.arr], ['dep', s.dep]].map(([k, t]) => t.sched || t.real ? `<p><small>${k}</small>${clock({...t, cancelled: s.cancelled})}</p>` : '').join('')}</div><div class="where-at"><span>${eat(l, i, m + 1)}</span>${track(s.dep) || (l.rail ? '<small>Platform not known</small>' : '')}</div></li>`).join('')}</ol></div></div>` : ''}
     </div></div>
@@ -482,12 +490,33 @@ async function swap(dir, at) {
     || `<p class="note">No ${dir} trains found on this part${mine.ticket === 'any' ? '' : ` that your ${TICKETS[mine.ticket]} covers`}.</p>`;
   sheet.options = d.options;
 }
-function pick(t) {
+function pick(t, whole = true) {
   const c = S.cur, old = {legs: c.legs, id: c.id}, legs = t.legs.map(slim);
-  sheet.close(); S.found.push(t);
+  sheet.close(); if (whole) S.found.push(t);
   if (c.id) { const s = trips.find(x => x.id === c.id); s.legs = legs; store.set('trips', trips); store.del('snap:' + c.id); }
   history.replaceState(null, '', '#/trip/' + pack(legs)); route();
   toast('Trip changed', 'Undo', () => { if (old.id) { const s = trips.find(x => x.id === old.id); if (s) { s.legs = old.legs; store.set('trips', trips); } } history.replaceState(null, '', '#/trip/' + pack(old.legs)); route(); });
+}
+/* All upcoming direct trains for one part of the trip. Picking one changes only that part */
+function openAlso(i) {
+  const l = S.cur.data.legs[i];
+  sheet.innerHTML = `<div class="grip"></div><button class="icon close" data-act="close" aria-label="Close">${icon('x')}</button><h2 id="sheet-title">Also scheduled</h2><p>Direct from ${esc(l.from.name)} to ${esc(l.to.name)}. Tap one to take it instead.</p><div id="also" class="opts"></div>`;
+  sheet.also = i; sheet.showModal(); drawAlso();
+  if (Date.now() - S.cur.alsoAt > 6e4) timings();
+}
+function drawAlso() {
+  const i = sheet.also, box = $('#also'); if (i == null || !box || !S.cur?.data) return;
+  const L = S.cur.data.legs, prev = L[i - 1], next = L[i + 1];
+  const html = nexts(i).map((t, k) => {
+    const l = t.legs[0], m = left(when(l.from)), ride = mins(l.to.real || l.to.sched, l.from.real || l.from.sched);
+    const lost = l.cancelled ? 'Cancelled' : prev && when(l.from) - when(prev.to) < (L[i].connection?.walk ?? 0) * 6e4 ? `Too early after ${esc(short(prev.name))}` : next && when(next.from) - when(l.to) < (next.connection?.walk ?? 0) * 6e4 ? `You would miss ${esc(short(next.name))} at ${fmt(next.from.real || next.from.sched)}` : '';
+    return `<button class="opt" data-take="${S.cur.extra.also[i].trips.indexOf(t)}" style="--n:${k}" ${l.cancelled ? 'disabled' : ''}><span class="times">${clock(l.from, 'big')}<i></i>${clock(l.to, 'big')}</span><span class="names">${esc(short(l.name))} ${track(l.from)}</span><span class="shift">${m <= 720 ? `In ${span(m)}, ` : ''}${span(ride)} ride${lost ? `<br><b class="badt">${lost}</b>` : ''}</span>${verdict(odds(t))}</button>`;
+  }).join('') || '<p class="note">No more direct trains found.</p>';
+  if (box.dataset.now !== html) { box.dataset.now = html; box.innerHTML = html; }
+}
+function take(k) {
+  const c = S.cur, i = sheet.also, old = c.legs[i], l = {...c.extra.also[i].trips[k].legs[0], walk: old.walk, after: old.after};
+  pick(c.legs.length > 1 ? {legs: c.legs.map((x, j) => j === i ? l : x)} : {...c.extra.also[i].trips[k], legs: [l]}, c.legs.length === 1);
 }
 /* Food near a stop: how long it takes there and back, and whether your train still works out */
 const BUY = {bakery: 4, shop: 5, cafe: 6, meal: 8}, KINDS = {'': 'All', bakery: 'Bakeries', meal: 'Meals', cafe: 'Cafés', shop: 'Shops'}, ONE = {bakery: 'Bakery', meal: 'Takeaway', cafe: 'Café', shop: 'Shop'};
@@ -534,7 +563,7 @@ function drawFood() {
   put($('#places'), !f.places.length ? '<p class="note">No food places on the map within 15 minutes on foot.</p>' : `${kinds.length > 2 ? `<fieldset class="seg fit"><legend class="hide">Kind of food</legend>${kinds.map(k => `<label><input type="radio" name="foodkind" value="${k}" data-foodkind ${f.kind === k ? 'checked' : ''}><span>${KINDS[k]}</span></label>`).join('')}</fieldset>` : ''}${shown.map(row).join('')}${some.length > shown.length ? `<button class="btn" data-act="allfood">Show ${some.length - shown.length} more</button>` : ''}
     <p class="fine">${p.kind === 'end' ? '' : `Times include ${BUY.bakery} to ${BUY.meal} min to buy, which is a guess. ${f.later.length ? 'If your ticket is only valid on your booked train, you can’t switch to a later one. ' : ''}`}Tap a place for the way there. Places and hours: OpenStreetMap.</p>`);
 }
-sheet.addEventListener('close', () => { sheet.food = null; });
+sheet.addEventListener('close', () => { sheet.food = sheet.also = null; });
 sheet.addEventListener('change', e => { if (e.target.matches('[data-foodkind]')) { sheet.food.kind = e.target.value; sheet.food.all = false; drawFood(); $('[data-foodkind]:checked')?.focus({preventScroll: true}); } });
 sheet.onclick = e => { if (e.target === sheet) sheet.close(); };
 
@@ -587,6 +616,8 @@ document.addEventListener('click', e => {
   if (b = q('[data-act]')) acts[b.dataset.act](b);
   else if (b = q('[data-fold]')) { const k = b.dataset.fold, open = !S.cur.open.has(k); S.cur.open[open ? 'add' : 'delete'](k); b.setAttribute('aria-expanded', open); const box = document.getElementById(b.getAttribute('aria-controls')); if (box) { box.classList.toggle('open', open); box.firstElementChild.inert = !open; } }
   else if (b = q('[data-tile]')) { const k = b.dataset.tile; S.cur.tile = S.cur.tile === k ? '' : k; $$('[data-tile]').forEach(t => { const on = t.dataset.tile === S.cur.tile, box = t.nextElementSibling; t.setAttribute('aria-expanded', on); box.hidden = !on; box.classList.toggle('pop', on); }); }
+  else if (b = q('[data-also]')) openAlso(+b.dataset.also);
+  else if (b = q('[data-take]')) take(+b.dataset.take);
   else if (b = q('[data-food]')) { if (sheet.open) sheet.close(); setTimeout(() => food(...b.dataset.food.split(':').map(Number))); }
   else if (b = q('[data-swap]')) swap(b.dataset.swap, +b.dataset.at);
   else if (b = q('[data-pick]')) pick(sheet.options[b.dataset.pick]);

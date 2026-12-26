@@ -203,11 +203,12 @@ def tickets(l):
     return covers(l.get("displayName") or l.get("routeShortName") or "", train_number(l.get("tripShortName") or ""), l.get("agencyName"), *((nice(l[k]), l[k].get("stopId")) for k in ("from", "to")))
 
 
-async def find(a, b, when, arrive, cursor, ticket, n=5):
+async def find(a, b, when, arrive, cursor, ticket, n=5, direct=False):
     """Trips the chosen ticket covers. The planner only filters by kind of train, so ask for more and sort out the rest."""
     local = f",{LOCAL}" if a.get("door") or b.get("door") else ""  # an address may need a bus or tram first
+    more = {"direct": True} if direct else {}
     if ticket == "any":
-        return await plan_between(a, b, when, arrive, cursor, modes=MODES + local, n=n)
+        return await plan_between(a, b, when, arrive, cursor, modes=MODES + local, n=n, **more)
     # A search over all trains hides slow regional ones behind the ICE, so the Deutschland-Ticket needs its own.
     # The second one adds IC and ICE sections open to it, and regional trains filed under long distance.
     kinds = [REGIONAL, MODES] if ticket == "d" else [MODES]
@@ -218,7 +219,7 @@ async def find(a, b, when, arrive, cursor, ticket, n=5):
     async def one(kind, at):
         good, first, last, back = [], None, None, at.startswith("EARLIER") if at else arrive
         for _ in range(3 if kind != MODES or ticket == "db" else 1):
-            r = await plan_between(a, b, when, arrive, at, modes=kind + local, n=6)
+            r = await plan_between(a, b, when, arrive, at, modes=kind + local, n=max(6, n), **more)
             first, last = first or r, r
             good += [i for i in r.get("itineraries", []) if all(ticket in tickets(l) or l["mode"] in LOCAL.split(",") for l in i["legs"] if l["mode"] != "WALK")]
             at = r.get("previousPageCursor" if back else "nextPageCursor")
@@ -655,6 +656,33 @@ async def signal(t, stops, a, b, network=None, name=""):
     weak = [w for w in weak if w["to"] - w["from"] >= 45]
     return {"network": network, "km": round((ds[b] - ds[a]) / 1000), "parts": parts, "weak": weak, "good": share(lv >= 3), "ok": share(lv == 2), "poor": share((lv == 0) | (lv == 1)),
             "abroad": share(~known), "tunnel": share(why == WHY.index("tunnel")), "measured": bool(S["c"].phones), "stops": [{"name": nice(s), "lat": s["lat"], "lon": s["lon"], "arr": s.get("arrival"), "at": s.get("departure") or s.get("arrival")} for s in stops[a:b + 1]]}
+
+
+class Also(Saved):
+    ticket: Ticket = "any"
+
+
+@app.post("/api/also")
+async def also(q: Also):
+    """The next direct trains between the two stops of each leg."""
+    now = datetime.now(timezone.utc)
+
+    async def work(_, leg):
+        a, b, planned = place(leg.frm), place(leg.to), ts(leg.frm.sched)
+        if not leg.rail:
+            a["door"] = True  # so that buses, trams and the U-Bahn count
+        r = await find(a, b, zulu(max(now, planned)), False, None, q.ticket, 10, True)
+        good = {}
+        for it in r.get("itineraries", []):
+            rides = [l for l in it["legs"] if l["mode"] != "WALK"]
+            if len(rides) != 1 or not near(rides[0]["from"], a, .01) or not near(rides[0]["to"], b, .01):
+                continue
+            l = rides[0]
+            mine = leg.name == title(l) or leg.tripId == l["tripId"] or (leg.short and leg.short == l.get("tripShortName"))
+            if not (mine and ts(l["from"]["scheduledDeparture"]) == planned):
+                good.setdefault((l["from"]["scheduledDeparture"], l.get("tripShortName") or l["tripId"]), it | {"legs": [l]})
+        return {"trips": (await asyncio.to_thread(rate, list(good.values())))[:8]}
+    return await per_leg(q.legs, work)
 
 
 class Spot(BaseModel):

@@ -48,8 +48,10 @@ class Transitous:
                 self.locks = {k: v for k, v in self.locks.items() if k in self.cache or v.locked()}
             return hit
 
-    async def plan(self, a, b, when, arrive_by=False, cursor=None, modes=MODES, n=5):
+    async def plan(self, a, b, when, arrive_by=False, cursor=None, modes=MODES, n=5, direct=False):
         p = dict(fromPlace=a, toPlace=b, time=when, arriveBy=str(arrive_by).lower(), numItineraries=n, transitModes=modes)
+        if direct:
+            p["maxTransfers"] = 0
         if cursor:
             p["pageCursor"] = cursor
         return (await self._get("v5/plan", 60, **p))[1]
