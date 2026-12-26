@@ -145,9 +145,28 @@ export const NETS = {telekom: 'Telekom', vodafone: 'Vodafone', o2: 'O2', '1und1'
 /* What the four colours mean, for the network you picked or for all together */
 export const levels = net => net ? ['No signal', 'Weak, may drop out', 'Patchy or slow', 'Good'] : ['No signal', 'Weak on most networks', 'Patchy, slow or not every network', 'Good on all networks'];
 export const WHY = {edge: 'edge of the covered area', slow: 'slow in speed tests', phones: 'phones often lost signal here', tunnel: 'tunnel'};
+/* The coverage was timed when the page opened. This moves its times along with the live times of the stops */
+export function retime(r, l) {
+  const st = l?.stops || [], n = st.length - 1;
+  if (!r || n < 1 || r.stops?.length !== st.length) return r;
+  const was = [], is = [], add = (a, b) => { if (!a || !b) return; const x = ms(a) / 1000, y = ms(b) / 1000; if (was.length && x <= was.at(-1)) return; was.push(x); is.push(Math.max(y, is.at(-1) ?? y)); };
+  st.forEach((s, i) => { if (s.cancelled) return; if (i) add(r.stops[i].arr || r.stops[i].at, s.arr.real || s.arr.sched); if (i < n) add(r.stops[i].at, s.dep.real || s.dep.sched); });
+  if (was.length < 2) return r;
+  const at = t => { let k = was.findIndex(x => x >= t); if (k < 0) return Math.round(is.at(-1)); if (!k) return Math.round(is[0]); return Math.round(is[k - 1] + (is[k] - is[k - 1]) * (t - was[k - 1]) / (was[k] - was[k - 1])); };
+  const move = p => ({...p, from: at(p.from), to: at(p.to)});
+  return {...r, parts: r.parts.map(move), weak: r.weak.map(move)};
+}
+/* Where on the chart the train is now (0 to 1), the signal there and when it changes. Takes retimed coverage */
+export function signalNow(r, now = Date.now()) {
+  const t = now / 1000, a = r.parts[0].from, b = r.parts.at(-1).to; if (t < a || t >= b) return null;
+  const runs = []; for (const p of r.parts) { const q = runs.at(-1); if (q?.level === p.level) q.to = p.to; else if (p.to > p.from) runs.push({level: p.level, from: p.from, to: p.to}); }
+  const k = runs.findIndex(p => t < p.to), cur = runs[k], word = ['No signal', 'Weak', 'Patchy', 'Good'], good = cur.level === 3;
+  const next = runs.slice(k + 1).find(p => p.to - p.from >= 30 && (good ? p.level >= 0 && p.level < 3 : p.level === 3)), m = next && Math.round((next.from - t) / 60), when = m ? `in ${span(m)}` : 'in a moment';
+  return {x: (t - a) / (b - a), level: cur.level, text: `<b>Now: ${cur.level < 0 ? 'no data' : word[cur.level].toLowerCase()}</b>${next ? `, ${good ? word[next.level].toLowerCase() : cur.level < 0 ? 'good' : 'good again'} ${when}` : !good ? '' : runs.slice(k + 1).some(p => p.level >= 0 && p.level < 3) ? ', only very short gaps ahead' : ' for the rest of the way'}`};
+}
 export function signal(r, key) {
   const a = r.parts[0].from, b = r.parts.at(-1).to, len = Math.max(b - a, 1);
-  return `<div class="sig" data-sig="${key}"><div class="sigbox" tabindex="0" role="slider" aria-label="Mobile coverage along the way" aria-valuemin="0" aria-valuemax="${len}" aria-valuenow="0" aria-valuetext="">${r.parts.map(p => p.to > p.from ? `<i class="s${p.level}" style="left:${(p.from - a) / len * 100}%;width:${(p.to - p.from) / len * 100}%"></i>` : '').join('')}<u hidden></u></div>
+  return `<div class="sig" data-sig="${key}"><p class="signow"></p><div class="sigbox" tabindex="0" role="slider" aria-label="Mobile coverage along the way" aria-valuemin="0" aria-valuemax="${len}" aria-valuenow="0" aria-valuetext="">${r.parts.map(p => p.to > p.from ? `<i class="s${p.level}" style="left:${(p.from - a) / len * 100}%;width:${(p.to - p.from) / len * 100}%"></i>` : '').join('')}<em class="here" aria-hidden="true"></em><u hidden></u></div>
     <div class="sigax"><span>${fmt(a)}</span><span class="sigsay">Slide to see each point</span><span>${fmt(b)}</span></div>
     ${r.weak.length ? `<ul class="weak">${r.weak.map(w => `<li><b>${fmt(w.from) === fmt(w.to) ? fmt(w.from) : `${fmt(w.from)} – ${fmt(w.to)}`}</b> ${w.none ? 'may drop out' : 'weak'} near ${esc(w.near)}</li>`).join('')}</ul>` : '<p class="fine">No longer gaps expected.</p>'}${r.tunnel * len > 90 ? `<p class="fine">About ${Math.round(r.tunnel * len / 60)} min in tunnels, where signal can drop.</p>` : ''}</div>`;
 }

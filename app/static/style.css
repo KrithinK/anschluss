@@ -145,7 +145,10 @@ button.tile:hover{box-shadow:inset 0 0 0 2px var(--line)}.tile[aria-expanded=tru
 
 /* mobile signal */
 .sigbox{position:relative;height:46px;cursor:ew-resize;touch-action:pan-y;border-bottom:2px solid var(--ink)}.sigbox i{position:absolute;bottom:0;height:100%;background:var(--sig3)}.sigbox .s2{height:66%;background:var(--sig2)}.sigbox .s1{height:33%;background:var(--sig1);min-width:2px}.sigbox .s0{height:100%;min-width:2px;background:repeating-linear-gradient(45deg,var(--sig0) 0 3px,transparent 3px 6px)}.sigbox .s-1{height:12%;background:var(--line)}
-.sigbox u{position:absolute;top:-5px;bottom:-5px;width:3px;margin-left:-1.5px;background:var(--ink);box-shadow:0 0 0 2px var(--paper);border-radius:2px}
+.signow:empty{display:none}.signow{margin-bottom:14px}
+.sig.live .sigbox::after{content:"";position:absolute;inset:0 auto 0 0;width:calc(var(--now)*100%);background:color-mix(in srgb,var(--paper) 50%,transparent);-webkit-backdrop-filter:grayscale(1);backdrop-filter:grayscale(1)}
+.here{display:none;position:absolute;z-index:1;left:calc(var(--now)*100%);top:-2px;bottom:-2px;width:4px;margin-left:-2px;background:var(--ink)}.sig.live .here{display:block}.here::before{content:"";position:absolute;left:50%;top:-9px;width:18px;height:18px;margin-left:-9px;border-radius:50%;background:var(--sun);border:4px solid var(--ink)}
+.sigbox u{z-index:2;position:absolute;top:-5px;bottom:-5px;width:3px;margin-left:-1.5px;background:var(--ink);box-shadow:0 0 0 2px var(--paper);border-radius:2px}
 .pop .sigbox{animation:wipe2 .8s var(--ease)}@keyframes wipe2{from{clip-path:inset(-8px 100% -8px 0)}to{clip-path:inset(-8px 0 -8px 0)}}
 .sigax{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:var(--soft);padding-top:5px}.sigsay{color:var(--ink);font-weight:600}.weak{font-size:15px;margin-top:8px}.weak li{padding:2px 0}.sig .fine{margin-top:6px}
 #mapbox{padding-bottom:34px}#map{height:auto;border-radius:16px;overflow:hidden;background:var(--sink);display:grid;place-items:center;padding:18px;position:relative}#map.on{height:min(56vh,440px);padding:0;display:block}

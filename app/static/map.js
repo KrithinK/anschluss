@@ -60,9 +60,9 @@ export function moveTrain(at) {
   if (!at) { train?.remove(); train = null; return; }
   if (train) train.setLngLat(at); else train = new window.maplibregl.Marker({element: dot('train')}).setLngLat(at).addTo(map);
 }
-export function probeAt(routes, t) {
+export function probeAt(routes, t, point) {
   if (!map) return;
-  const at = t == null ? null : spot(routes, t);
+  const at = t == null ? null : point ?? spot(routes, t);
   if (!at) { probe?.remove(); probe = null; return; }
   if (probe) probe.setLngLat(at); else probe = new window.maplibregl.Marker({element: dot('probe')}).setLngLat(at).addTo(map);
 }

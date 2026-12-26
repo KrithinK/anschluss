@@ -1,4 +1,4 @@
-import {left, between, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, verdict, versus, arrival, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalText, levels, NETS, WHY, plat} from './parts.js';
+import {left, between, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, verdict, versus, arrival, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalNow, signalText, retime, levels, NETS, WHY, plat} from './parts.js';
 import {drawMap, recolour, moveTrain, probeAt, closeMap, hasMap} from './map.js';
 
 const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -252,6 +252,7 @@ async function refresh() {
   }
   if (S.cur !== c) return;
   if (c.data) drawTrip(); follow();
+  if (c.data && c.extra.route && sigTimes() !== c.sigTimes) { const on = document.activeElement?.closest?.('#signal') && document.activeElement.name; drawSignal(); if (on) $(`#signal [name="${on}"]:checked`)?.focus({preventScroll: true}); }
   S.timer = setTimeout(refresh, c.failed ? 20000 : EVERY);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.cur) refresh(); });
@@ -266,6 +267,16 @@ function place(e, l) {
   const ys = [0, ...rows.map(r => { const c = $('.when', r).getBoundingClientRect(); return (c.top + c.height / 2 - top) / tall; }), 1];
   rows.forEach((r, k) => { wire.children[k].style.top = `${ys[k + 1] * 100}%`; wire.children[k].className = r.className; });
   e.style.setProperty('--at', rows.length && w ? ys[w.a] + (ys[w.b] - ys[w.a]) * w.part : along(l));
+}
+/* The same on the signal charts: a mark where the train is now */
+const timed = i => retime(S.cur.extra.route?.[i], S.cur.data?.legs[i]);
+function mark() {
+  if (!S.cur?.data || !S.cur.extra.route) return;
+  $$('.sig').forEach(e => {
+    const i = +e.dataset.sig, r = timed(i), w = r && !S.cur.data.legs[i].cancelled ? signalNow(r) : null, say = $('.signow', e);
+    e.classList.toggle('live', !!w); if (w) e.style.setProperty('--now', w.x);
+    if (say.dataset.now !== (w?.text ?? '')) say.innerHTML = say.dataset.now = w?.text ?? '';
+  });
 }
 const placeAll = () => { if (S.cur?.data) $$('#main .leg').forEach((e, i) => place(e, S.cur.data.legs[i])); };
 const sizes = new ResizeObserver(placeAll);  // opening and closing the folds moves the stops
@@ -286,7 +297,7 @@ setInterval(() => {
     });
     placeAll();
   }
-  follow();
+  follow(); mark();
 }, 1000);
 
 /* What matters right now, in one line */
@@ -342,7 +353,7 @@ function coverage(r, i) {
   const label = `${r.network ? esc(NETS[r.network]) : 'Mobile'} signal`;
   if (r.abroad > .5) return {name: 'signal', label, value: 'No data abroad', body: `<p>${signalText(r)}.</p>`};
   return {name: 'signal', label, value: S.cur.asking ? 'Checking…' : r.good > .985 ? 'Good all the way' : `Good for ${Math.round(r.good * 100)}%`,
-    body: `${networkPick(i)}<div class="${S.cur.asking ? 'asking' : ''}"><p>${signalText(r)}.</p>${signal(r, i)}${legend(r)}</div>`};
+    body: `${networkPick(i)}<div class="${S.cur.asking ? 'asking' : ''}"><p>${signalText(r)}.</p>${signal(timed(i), i)}${legend(r)}</div>`};
 }
 /* Only long-distance trains have seats to reserve */
 const reserve = l => /^(ICE?|ECE?|RJX?|TGV|NJ|FLX|EN)(\b|\d)/.test(l.name) ? ' Reserve a seat if you can.' : '';
@@ -420,25 +431,28 @@ function drawTrip() {
     <p class="stamp"><button class="icon" id="now" data-act="refresh" aria-label="Refresh">${icon('refresh')}</button><span>${d.now ? `${c.failed ? '<b class="badt">No connection.</b> Estimated from the live data of' : 'Live data from'} ${new Date(Math.min(...d.legs.map(l => l.fetched ?? d.now)) * 1000).toLocaleTimeString('de-DE')}. ${c.failed ? 'Trying again every 20 seconds.' : 'Updates every minute, estimated in between.'}` : c.failed ? '<b class="badt">Update failed.</b> Trying again every 20 seconds.' : 'Getting live data…'}</span></p>`;
   if (!first && !still.matches) $$('#main [data-v]').forEach((e, i) => { if (prev[i] && prev[i] !== e.dataset.v) e.animate([{translate: '0 -60%', opacity: 0}, {translate: '0 0', opacity: 1}], {duration: 420, easing: 'cubic-bezier(.2,.9,.2,1)'}); });
   if (focus) $(focus)?.focus({preventScroll: true});
+  mark();
   sizes.disconnect(); $$('#main .ride').forEach(r => sizes.observe(r)); placeAll();
   c.first = false;
 }
 
 /* map and signal over the whole trip */
+const sigTimes = () => JSON.stringify(S.cur.extra.route.map((r, i) => r && timed(i).parts.map(p => p.to)));
 function drawSignal() {
   const r = (S.cur.extra.route ?? []).filter(Boolean); if (!r.length) { $('#mapbox').hidden = true; return; }
   $('#signal').innerHTML = `<h2>Mobile signal on the way</h2>${networkPick('all')}<div class="${S.cur.asking ? 'asking' : ''}">${legend(r[0])}
-    ${S.cur.extra.route.map((x, i) => x && x.abroad <= .5 ? `<h3>${esc(short(S.cur.legs[i].name))}<span>${signalText(x)}</span></h3>${signal(x, i)}` : '').join('')}</div>`;
+    ${S.cur.extra.route.map((x, i) => x && x.abroad <= .5 ? `<h3>${esc(short(S.cur.legs[i].name))}<span>${signalText(x)}</span></h3>${signal(timed(i), i)}` : '').join('')}</div>`;
+  S.cur.sigTimes = sigTimes(); mark();
 }
 async function showMap() {
   const c = S.cur; if (!c?.extra.route) return;
   try { $('#map').classList.remove('on'); $('#map').innerHTML = '<p class="note" role="status">Loading the map…</p>'; await drawMap($('#map'), c.extra.route, c.legs); follow(); } catch (e) { $('#map').classList.remove('on'); $('#map').innerHTML = `<p class="note">${esc(e.message)}</p><button class="btn" id="showmap">Try again</button>`; }
 }
 function scrub(box, x) {
-  const c = S.cur, i = +box.closest('[data-sig]').dataset.sig, r = c.extra.route[i], a = r.parts[0].from, b = r.parts.at(-1).to, t = a + Math.max(0, Math.min(1, x)) * (b - a), p = r.parts.find(p => t >= p.from && t <= p.to) ?? r.parts[0];
+  const c = S.cur, i = +box.closest('[data-sig]').dataset.sig, r = timed(i), a = r.parts[0].from, b = r.parts.at(-1).to, t = a + Math.max(0, Math.min(1, x)) * (b - a), p = r.parts.find(p => t >= p.from && t <= p.to) ?? r.parts[0];
   const text = `${fmt(t)}: ${p.level < 0 ? 'no data' : levels(r.network)[p.level]}${WHY[p.why] ? ` (${WHY[p.why]})` : ''}`, u = $('u', box);
   u.hidden = false; u.style.left = (t - a) / Math.max(1, b - a) * 100 + '%'; box.dataset.x = (t - a) / Math.max(1, b - a); box.setAttribute('aria-valuenow', Math.round(t - a)); box.setAttribute('aria-valuetext', text);
-  $('.sigsay', box.parentElement).textContent = text; probeAt([r], t);
+  $('.sigsay', box.parentElement).textContent = text; probeAt([r], t, trainSpot(c.data?.legs[i], c.extra.route[i], t * 1000));
 }
 document.addEventListener('pointermove', e => { const b = e.target.closest?.('.sigbox'); if (b) { const r = b.getBoundingClientRect(); scrub(b, (e.clientX - r.left) / r.width); } });
 document.addEventListener('pointerdown', e => { const b = e.target.closest?.('.sigbox'); if (b) { const r = b.getBoundingClientRect(); scrub(b, (e.clientX - r.left) / r.width); } });

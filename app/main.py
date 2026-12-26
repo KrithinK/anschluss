@@ -653,7 +653,7 @@ async def signal(t, stops, a, b, network=None, name=""):
         w["near"] = nice(stops[i])
     weak = [w for w in weak if w["to"] - w["from"] >= 45]
     return {"network": network, "km": round((ds[b] - ds[a]) / 1000), "parts": parts, "weak": weak, "good": share(lv >= 3), "ok": share(lv == 2), "poor": share((lv == 0) | (lv == 1)),
-            "abroad": share(~known), "tunnel": share(why == WHY.index("tunnel")), "measured": bool(S["c"].phones), "stops": [{"name": nice(s), "lat": s["lat"], "lon": s["lon"], "at": s.get("departure") or s.get("arrival")} for s in stops[a:b + 1]]}
+            "abroad": share(~known), "tunnel": share(why == WHY.index("tunnel")), "measured": bool(S["c"].phones), "stops": [{"name": nice(s), "lat": s["lat"], "lon": s["lon"], "arr": s.get("arrival"), "at": s.get("departure") or s.get("arrival")} for s in stops[a:b + 1]]}
 
 
 @app.post("/api/platform")

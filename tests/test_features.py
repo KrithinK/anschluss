@@ -184,6 +184,7 @@ def test_route_signal(client, monkeypatch):
     assert r["parts"][0]["points"][0] == [6.958, 50.943] and r["parts"][-1]["to"] - r["parts"][0]["from"] == pytest.approx(90 * 60, abs=2)
     assert all(a["to"] == b["from"] and a["points"][-1] == b["points"][0] for a, b in zip(r["parts"], r["parts"][1:]))
     assert r["good"] + r["ok"] + r["poor"] + r["abroad"] == pytest.approx(1, abs=.01)
+    assert r["stops"][-1]["arr"] and r["stops"][0]["at"]  # the page moves the chart along with the live times of the stops
 
 
 def test_boarding_waits_for_the_platform(client, monkeypatch):
