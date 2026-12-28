@@ -38,10 +38,18 @@ def fresh(name, sources, build):
         log.warning("Unpacking %s, once", name)
         tmp = CACHE / f"{name}.{os.getpid()}.tmp"
         build(tmp)
-        tmp.rename(path)
+        try:
+            tmp.replace(path)
+        except PermissionError:  # Windows: another process was faster and already uses it
+            if not path.exists():
+                raise
+            tmp.unlink()
         for old in CACHE.glob(f"{name}-*"):
             if old != path:
-                old.unlink()
+                try:
+                    old.unlink()
+                except PermissionError:  # Windows: still open somewhere, goes next time
+                    pass
     return path
 
 

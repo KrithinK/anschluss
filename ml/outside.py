@@ -5,28 +5,31 @@
 import io
 import json
 import re
+import ssl
 import sys
 import time
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
-from pathlib import Path
 
+import certifi
 import numpy as np
 
 from app.outside import FILE, POINTS
+from ml import DATA
 
-W = Path(__file__).resolve().parent.parent / "data/weather"
+W = DATA / "weather"
 DWD = "https://opendata.dwd.de/climate_environment/CDC/observations_germany/climate/hourly"
 KINDS = {"temp": ("air_temperature", "TU", "TT_TU", 1), "gust": ("extreme_wind", "FX", "FX_911", 3.6), "rain": ("precipitation", "RR", "R1", 1)}
 START, COUNT = np.datetime64("2021-09-01T00"), 170
+TRUST = ssl.create_default_context(cafile=certifi.where())  # Windows does not know every issuer
 
 
 def get(url, tries=4):
     for i in range(tries):
         try:
-            return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "anschluss (open source train app)"}), timeout=60).read()
+            return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "anschluss (open source train app)"}), timeout=60, context=TRUST).read()
         except OSError:
             if i == tries - 1:
                 raise

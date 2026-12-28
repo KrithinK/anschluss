@@ -6,17 +6,18 @@ Differences are checked by drawing whole days again and again: a storm day count
 """
 import sys
 import time
-from pathlib import Path
+
+from sklearn.metrics import roc_auc_score  # first: on Windows it brings the OpenMP library that lightgbm needs
 
 import duckdb
 import lightgbm as lgb
 import numpy as np
-from sklearn.metrics import roc_auc_score
 
 from app.features import BASE, CHANGE_EDGES, DELAY_EDGES
 from app.outside import CALENDAR, WEATHER
+from ml import DATA
 
-ROWS = Path(__file__).resolve().parent.parent / "data/bv/rows"
+ROWS = DATA / "bv/rows"
 HISTORY = BASE + ["l_train"]
 CANCEL = ["c_train", "c_line", "c_route"]
 LIVE = ["cur", "lead", "stops_ahead"]
@@ -25,7 +26,7 @@ WINTER = ("2025-01-08", "2025-02-20")  # held out as well, or the test would be 
 
 def load(kind, cols):
     c = duckdb.connect()
-    c.execute("set threads=4; set memory_limit='2500MB'")
+    c.execute("set enable_progress_bar=false; set threads=4; set memory_limit='2500MB'")
     where = {"trip": "y is not null", "live": "y is not null and cur is not null", "cancel": "true"}[kind]
     q = c.execute(f"select t::date d, eva, coalesce(y,0) y, canc::int canc, {','.join(f'\"{x}\"::float \"{x}\"' for x in cols)} from '{ROWS}/*.parquet' where {where}").fetchnumpy()
     X = np.empty((len(q["y"]), len(cols)), np.float32)

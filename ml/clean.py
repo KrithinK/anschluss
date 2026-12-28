@@ -18,24 +18,42 @@ from pathlib import Path
 import duckdb
 
 from app.features import LONG
+from ml import DATA
 
-D = Path(__file__).resolve().parent.parent / "data/bv"
+D = DATA / "bv"
 DAYS = D / "days"
+
+
+def shared(path, flags):
+    """Windows: open a file without locking it, or the browser cannot rename its download when it is done."""
+    import ctypes
+    import msvcrt
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = ctypes.c_void_p
+    k.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    h = k.CreateFileW(str(path), 0x80000000, 7, None, 3, 0x80, None)  # read, share everything, must exist
+    if h == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return msvcrt.open_osfhandle(h, os.O_RDONLY)
+
+
+def read(path):
+    return open(path, "rb", opener=shared if sys.platform == "win32" else None)
 
 
 def day(job):
     tar, name, offset, size = job
     d = name.removesuffix(".parquet")
-    tmp = D / f"tmp/{os.getpid()}.parquet"
+    tmp, c = D / f"tmp/{os.getpid()}.parquet", None
     try:
-        with open(tar, "rb") as src, open(tmp, "wb") as dst:
+        with read(tar) as src, open(tmp, "wb") as dst:
             src.seek(offset)
             left = size
             while left and (b := src.read(min(left, 1 << 22))):
                 dst.write(b)
                 left -= len(b)
         c = duckdb.connect()
-        c.execute("set threads=2; set memory_limit='900MB'; set preserve_insertion_order=false; set TimeZone='Europe/Berlin'")
+        c.execute("set enable_progress_bar=false; set threads=2; set memory_limit='900MB'; set preserve_insertion_order=false; set TimeZone='Europe/Berlin'")
         c.execute(f"set temp_directory='{D}/tmp/{os.getpid()}'")
         c.execute(f"""create temp table s as select trip_id ride, stop_id::int eva, stop_sequence::smallint stop_no, ltrim(number,'0') num, coalesce(operator,'') op,
             case when upper(category) in {tuple(sorted(LONG))} or coalesce(line,'')='' then upper(category)
@@ -58,14 +76,16 @@ def day(job):
     except Exception as e:  # a broken day must not stop the other 1500
         return d, repr(e)[:300]
     finally:
+        if c:
+            c.close()  # Windows cannot delete a file that is still open
         tmp.unlink(missing_ok=True)
 
 
 def members(tar):
     """Complete files in the archive, also while it is still being downloaded."""
-    have = os.path.getsize(tar)
     try:
-        with tarfile.open(tar, "r:") as t:
+        with read(tar) as f, tarfile.open(fileobj=f, mode="r:") as t:
+            have = os.fstat(f.fileno()).st_size
             for m in t:
                 if m.isfile() and m.offset_data + m.size <= have:
                     yield str(tar), Path(m.name).name, m.offset_data, m.size

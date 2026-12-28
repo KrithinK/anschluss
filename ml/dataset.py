@@ -18,23 +18,32 @@ import pandas as pd
 
 from app.features import CATS, LONG
 from app.outside import CALENDAR, CODES, POINTS, WEATHER, Calendar, around, nationwide
+from ml import DATA
 
 ROOT = Path(__file__).resolve().parent.parent
-D = ROOT / "data/bv"
+D, W = DATA / "bv", DATA / "weather"
 DAYS, AGG, ROWS = D / "days", D / "agg", D / "rows"
 WINDOW, MIN_DAYS = 28, 14
 # Nationwide rail strikes. Nobody can learn "normal" from these days, so they are left out everywhere.
 STRIKES = {date.fromisoformat(d) for d in (
     "2023-03-26 2023-03-27 2023-04-21 2023-11-15 2023-11-16 2023-12-07 2023-12-08 2024-01-10 2024-01-11 2024-01-12 "
     "2024-01-24 2024-01-25 2024-01-26 2024-01-27 2024-01-28 2024-01-29 2024-03-07 2024-03-08 2024-03-12").split()}
+OUTAGE = 12  # ten-minute slots without data. Above this (2 hours) most trains look on time only because nobody was watching.
 CAT = "coalesce(nullif(regexp_extract(line,'^[A-Z]+'),''),'?')"
 SUMS = "sum(least(greatest(y,-5),60)) s, sum((y>=6)::int) l, count(y) n, sum(canc::int) c, count(*) a"
 
 
 def connect():
     c = duckdb.connect()
-    c.execute("set threads=2; set memory_limit='1100MB'; set preserve_insertion_order=false")
+    c.execute("set enable_progress_bar=false; set threads=2; set memory_limit='1100MB'; set preserve_insertion_order=false")
     return c
+
+
+@lru_cache(1)
+def left_out():
+    """Strike days and days on which the collector was down."""
+    stats = [json.loads(f.read_text()) for f in (D / "stats").glob("*.json")]
+    return STRIKES | {date.fromisoformat(s["d"]) for s in stats if s["gaps"] > OUTAGE}
 
 
 def aggregate(d):
@@ -50,8 +59,8 @@ def aggregate(d):
 @lru_cache(1)
 def weather():
     """Hourly features per weather station as arrays on disk, shared by all workers."""
-    z = np.load(ROOT / "data/weather/hourly.npz")
-    return np.datetime64(str(z["start"])), z["pos"], np.load(ROOT / "data/weather/local.npy", mmap_mode="r"), np.load(ROOT / "data/weather/country.npy")
+    z = np.load(W / "hourly.npz")
+    return np.datetime64(str(z["start"])), z["pos"], np.load(W / "local.npy", mmap_mode="r"), np.load(W / "country.npy")
 
 
 def near(a, b):
@@ -67,12 +76,12 @@ def near(a, b):
 
 def prepare():
     """Weather arrays, and for every station its weather station and federal state."""
-    z = np.load(ROOT / "data/weather/hourly.npz")
+    z = np.load(W / "hourly.npz")
     f = around(z["temp"], z["gust"], z["rain"])
-    np.save(ROOT / "data/weather/local.npy", np.stack([f[k] for k in WEATHER[:7]], -1).astype(np.float32))
+    np.save(W / "local.npy", np.stack([f[k] for k in WEATHER[:7]], -1).astype(np.float32))
     at, _ = near(np.array(POINTS), z["pos"])
     n = nationwide({k: v[at] for k, v in f.items()})
-    np.save(ROOT / "data/weather/country.npy", np.stack([n[k] for k in WEATHER[7:]], -1).astype(np.float32))
+    np.save(W / "country.npy", np.stack([n[k] for k in WEATHER[7:]], -1).astype(np.float32))
     st = connect().execute(f"select eva, median(lat) lat, median(lon) lon from '{D}/stations/*.parquet' group by 1 order by 1").df()
     xy = st[["lat", "lon"]].to_numpy()
     st["ws"], st["ws_km"] = near(xy, z["pos"])
@@ -90,8 +99,8 @@ def one(d):
     day = date.fromisoformat(d)
     lag = 1 + day.toordinal() * 7919 % 14
     past = [day - timedelta(days=lag + i) for i in range(WINDOW)]
-    past = [p for p in past if p not in STRIKES and (AGG / f"{p}.parquet").exists()]
-    if to.exists() or day in STRIKES or len(past) < MIN_DAYS:
+    past = [p for p in past if p not in left_out() and (AGG / f"{p}.parquet").exists()]
+    if to.exists() or day in left_out() or len(past) < MIN_DAYS:
         return 0
     c = connect()
     lst = lambda folder: "[" + ",".join(f"'{folder}/{p}.parquet'" for p in past) + "]"
@@ -138,6 +147,7 @@ def main(workers=3):
     ROWS.mkdir(exist_ok=True)
     prepare()
     days = sorted(p.stem for p in DAYS.glob("*.parquet"))
+    print(len(days), "days, left out for strikes or outages:", sum(date.fromisoformat(d) in left_out() for d in days), flush=True)
     with ProcessPoolExecutor(workers) as ex:
         list(ex.map(aggregate, days, chunksize=4))
         print(len(days), "days summed", flush=True)
