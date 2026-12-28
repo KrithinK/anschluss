@@ -2,6 +2,7 @@
 
   python -m ml.compare trip      (or: live, cancel)
 
+Uses the archive years only. Trains on 40 % of the trains to save time, but tests on every stop of the unseen weeks.
 Differences are checked by drawing whole days again and again: a storm day counts once, not ten thousand times.
 """
 import sys
@@ -22,13 +23,16 @@ HISTORY = BASE + ["l_train"]
 CANCEL = ["c_train", "c_line", "c_route"]
 LIVE = ["cur", "lead", "stops_ahead"]
 WINTER = ("2025-01-08", "2025-02-20")  # held out as well, or the test would be autumn only
+AUTUMN, END = "2025-10-01", "2026-01-01"
+SHARE, THREADS = 40, 6
 
 
 def load(kind, cols):
     c = duckdb.connect()
     c.execute("set enable_progress_bar=false; set threads=4; set memory_limit='2500MB'")
     where = {"trip": "y is not null", "live": "y is not null and cur is not null", "cancel": "true"}[kind]
-    q = c.execute(f"select t::date d, eva, coalesce(y,0) y, canc::int canc, {','.join(f'\"{x}\"::float \"{x}\"' for x in cols)} from '{ROWS}/*.parquet' where {where}").fetchnumpy()
+    few = f"(hash(ride, 3) % 100 < {SHARE} or t::date between '{WINTER[0]}' and '{WINTER[1]}' or t >= '{AUTUMN}')"
+    q = c.execute(f"select t::date d, eva, coalesce(y,0) y, canc::int canc, {','.join(f'\"{x}\"::float \"{x}\"' for x in cols)} from '{ROWS}/*.parquet' where {where} and {few} and t < '{END}'").fetchnumpy()
     X = np.empty((len(q["y"]), len(cols)), np.float32)
     for i, x in enumerate(cols):
         a = q.pop(x)
@@ -43,12 +47,14 @@ def split(d):
         x = d.astype(int)
         return x < a, (x >= a) & (x < b), x < 0, x >= b
     winter = (d >= np.datetime64(WINTER[0])) & (d <= np.datetime64(WINTER[1]))
-    autumn = d > end - np.timedelta64(92, "D")
-    val = (d > end - np.timedelta64(122, "D")) & ~autumn
+    autumn = d >= np.datetime64(AUTUMN)
+    # stop training by the 30 days with data before that: in September 2025 the collector was down
+    val = ~(winter | autumn)
+    val &= d >= np.unique(d[val])[-30]
     return ~(winter | autumn | val), val, winter, autumn
 
 
-def fit(X, y, Xv, yv, n, rounds=250, threads=3):
+def fit(X, y, Xv, yv, n, rounds=250, threads=THREADS):
     p = dict(learning_rate=.1, num_leaves=63, min_child_samples=100, max_bin=127, feature_fraction=.7, bagging_fraction=.7, bagging_freq=1, num_threads=threads, verbose=-1, seed=1)
     p |= dict(objective="multiclass", num_class=n) if n > 2 else dict(objective="binary")
     ds = lgb.Dataset(X, y, categorical_feature=[0])
@@ -90,7 +96,7 @@ def main(kind):
         for part, k in (("winter", winter), ("autumn", autumn)):
             if not k.any():
                 continue
-            p = m.predict(X[k][:, i], num_threads=3)
+            p = m.predict(X[k][:, i], num_threads=THREADS)
             p = np.stack([1 - p, p], 1) if n == 2 else p
             loss = -np.log(np.clip(p[np.arange(k.sum()), cls[k]], 1e-6, 1))
             if kind == "cancel":

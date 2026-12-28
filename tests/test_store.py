@@ -31,7 +31,7 @@ def test_delay_tables_match_the_bundled_files():
 
 def test_many_requests_at_once_get_their_own_answers():
     P = Predictor()
-    rows = P.db.execute("select line, eva, is_dep, m, l, n from hist_line limit 300").fetchall()
+    rows = P.db.execute("select line, eva, is_dep, m, l, n, c from hist_line limit 300").fetchall()
 
     def ask(k):
         some = [rows[(i * 7 + k * 13) % len(rows)] for i in range(1500)]

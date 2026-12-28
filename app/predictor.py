@@ -11,7 +11,8 @@ import lightgbm as lgb
 import numpy as np
 
 from . import store
-from .features import BASE, CHANGE_EDGES, DELAY_EDGES, LIVE, cat_code, line_key, train_number
+from .features import CHANGE_EDGES, DELAY_EDGES, cat_code, line_key, train_number
+from .outside import CODES, Calendar
 
 BERLIN = ZoneInfo("Europe/Berlin")
 MODELS = Path(__file__).resolve().parent.parent / "models"
@@ -63,6 +64,8 @@ class Predictor:
     def __init__(self):
         self.trip = lgb.Booster(model_file=str(MODELS / "trip.txt"))
         self.live = lgb.Booster(model_file=str(MODELS / "live.txt"))
+        self.cancel = lgb.Booster(model_file=str(MODELS / "cancel.txt"))
+        self.calendar, self.weather = Calendar(), None  # weather: app.weather.Weather, set by the server
         self.meta = json.loads((MODELS / "meta.json").read_text())
         st = json.loads((MODELS / "stations.json").read_text())
         self.stations = [{"eva": k, **v} for k, v in st.items()]
@@ -72,6 +75,7 @@ class Predictor:
             if s.get("ifopt"):
                 self._ifopt.setdefault(s["ifopt"], []).append(s["eva"])
         self.names = {s["eva"]: s["name"] for s in self.stations}
+        self.states = {s["eva"]: CODES.get((s.get("ifopt") or "")[3:5], "") for s in self.stations}
         self.db, self.lock = store.delays(), threading.Lock()
         weight = dict(self.db.execute("select eva, sum(n) from hist_hour group by 1").fetchall())
         for s in self.stations:
@@ -100,15 +104,15 @@ class Predictor:
             return self.db.execute(q, values).fetchone()
 
     def _hist(self, table, **keys):
-        q = f"select m, l, n from hist_{table} where " + " and ".join(f"{k}=?" for k in keys)
-        return self._one(q, list(keys.values())) or (math.nan, math.nan, 0)
+        q = f"select m, l, n{', c' if table != 'hour' else ''} from hist_{table} where " + " and ".join(f"{k}=?" for k in keys)
+        return self._one(q, list(keys.values())) or (math.nan, math.nan, 0, math.nan)
 
     def _stop_no(self, num, line, eva):
         r = self._one("select max(stop_no) from hist_train where num=? and line=? and eva=?", [num, line, eva])
         return r[0] if r and r[0] else math.nan
 
     def rows(self, name, short_name, stops):
-        """stops: list of dict(evas, stop_no, when (aware datetime), is_dep)."""
+        """stops: list of dict(evas, stop_no, when (aware datetime), is_dep), for the weather also lat and lon."""
         line, num = line_key(name), train_number(short_name) or ""
         if line == "IC" and re.fullmatch(r"5\d{4}", num):
             num = str(int(num) - 50000)  # open to regional tickets, so listed twice: 50185 is IC 185
@@ -118,24 +122,35 @@ class Predictor:
             t: datetime = s["when"].astimezone(BERLIN)
             dep = int(s["is_dep"])
             eva = self._pick(s["evas"], line, num, dep)
-            mt, _, nt = self._hist("train", line=line, num=num, eva=eva, is_dep=dep)
-            ml, ll, nl = self._hist("line", line=line, eva=eva, is_dep=dep)
-            mh, lh, nh = self._hist("hour", cat=cat, eva=eva, h=t.hour)
+            mt, lt, nt, ct = self._hist("train", line=line, num=num, eva=eva, is_dep=dep)
+            ml, ll, nl, cl = self._hist("line", line=line, eva=eva, is_dep=dep)
+            mh, lh, nh = self._hist("hour", cat=cat, eva=eva, h=t.hour)[:3]
             f = {"cat": cat_code(line), "is_dep": dep, "stop_no": s.get("stop_no") or self._stop_no(num, line, eva), "minute": t.hour * 60 + t.minute, "dow": t.isoweekday(),
-                 "m_train": mt, "n_train": nt, "m_line": ml, "l_line": ll, "n_line": nl,
+                 "m_train": mt, "l_train": lt, "n_train": nt, "c_train": ct, "c_line": cl, "c_route": route[3], "m_line": ml, "l_line": ll, "n_line": nl,
                  "m_hour": mh, "l_hour": lh, "n_hour": nh, "m_route": route[0], "l_route": route[1],
-                 "cur": s.get("cur", 0), "lead": s.get("lead", 0), "stops_ahead": s.get("stops_ahead", 1)}
+                 "cur": s.get("cur", 0), "lead": s.get("lead", 0), "stops_ahead": s.get("stops_ahead", 1),
+                 **self.calendar.of(self.states.get(eva, ""), t.date())}
+            if self.weather and "lat" in s:
+                f |= self.weather.at(s["lat"], s["lon"], t)
             out.append(f)
         return out
+
+    def _ask(self, model, rows):
+        """Each model knows by name what it wants. Missing values, like the weather without a forecast, are fine."""
+        return model.predict(np.array([[r.get(f, math.nan) for f in model.feature_name()] for r in rows], dtype=np.float32), num_threads=2)
+
+    def cancelled(self, rows):
+        """Chance that a train skips each of these stops, as far as nothing is announced."""
+        return [float(p) for p in self._ask(self.cancel, rows)] if rows else []
 
     def before_trip(self, rows):
         if not rows:
             return []
-        p = self.trip.predict(np.array([[r[f] for f in BASE] for r in rows], dtype=np.float32), num_threads=2)
+        p = self._ask(self.trip, rows)
         return [class_to_minutes(x, DELAY_EDGES, -3) for x in p]
 
     def during_trip(self, rows):
         if not rows:
             return []
-        p = self.live.predict(np.array([[r[f] for f in LIVE] for r in rows], dtype=np.float32), num_threads=2)
+        p = self._ask(self.live, rows)
         return [shift(class_to_minutes(x, CHANGE_EDGES, -14), r["cur"]) for x, r in zip(p, rows)]

@@ -24,9 +24,11 @@ ROOT = Path(__file__).resolve().parent.parent
 D, W = DATA / "bv", DATA / "weather"
 DAYS, AGG, ROWS = D / "days", D / "agg", D / "rows"
 WINDOW, MIN_DAYS = 28, 14
+# Stations in both sources. The archive also has stops abroad, and a Swiss S1 or IC must not count for the German line of that name.
+COVERED = D / "covered.parquet"
 # Nationwide rail strikes. Nobody can learn "normal" from these days, so they are left out everywhere.
 STRIKES = {date.fromisoformat(d) for d in (
-    "2023-03-26 2023-03-27 2023-04-21 2023-11-15 2023-11-16 2023-12-07 2023-12-08 2024-01-10 2024-01-11 2024-01-12 "
+    "2021-09-02 2021-09-03 2021-09-04 2021-09-05 2021-09-06 2023-03-26 2023-03-27 2023-04-21 2023-11-15 2023-11-16 2023-12-07 2023-12-08 2024-01-10 2024-01-11 2024-01-12 "
     "2024-01-24 2024-01-25 2024-01-26 2024-01-27 2024-01-28 2024-01-29 2024-03-07 2024-03-08 2024-03-12").split()}
 OUTAGE = 12  # ten-minute slots without data. Above this (2 hours) most trains look on time only because nobody was watching.
 CAT = "coalesce(nullif(regexp_extract(line,'^[A-Z]+'),''),'?')"
@@ -51,7 +53,7 @@ def aggregate(d):
     to = AGG / f"{d}.parquet"
     if not to.exists():
         connect().execute(f"""copy (select case when grouping(cat)=0 then 'hour' when grouping(eva)=0 then 'line' else 'route' end k, line, eva, is_dep, cat, h, {SUMS}
-          from (select *, {CAT} cat, hour(t) h from '{DAYS}/{d}.parquet')
+          from (select *, {CAT} cat, hour(t) h from '{DAYS}/{d}.parquet' semi join '{COVERED}' using(eva))
           group by grouping sets ((line, eva, is_dep), (cat, eva, h), (line))) to '{to}.tmp' (format parquet, compression zstd)""")
         Path(f"{to}.tmp").replace(to)
 
@@ -76,6 +78,8 @@ def near(a, b):
 
 def prepare():
     """Weather arrays, and for every station its weather station and federal state."""
+    if not COVERED.exists():
+        connect().execute(f"copy (select eva from '{DAYS}/2026-*.parquet' group by 1 having count(distinct t::date)>=10) to '{COVERED}' (format parquet)")
     z = np.load(W / "hourly.npz")
     f = around(z["temp"], z["gust"], z["rain"])
     np.save(W / "local.npy", np.stack([f[k] for k in WEATHER[:7]], -1).astype(np.float32))
@@ -94,11 +98,12 @@ def prepare():
     print(len(st), "stations,", (st.state == "").sum(), "outside Germany,", (st.ws < 0).sum(), "without weather")
 
 
-def one(d):
-    to = ROWS / f"{d}.parquet"
+def one(d, folder=ROWS, known=None, window=WINDOW, more=1):
+    """For a test: known = last day of the history, otherwise it varies. more = take more trains."""
+    to = folder / f"{d}.parquet"
     day = date.fromisoformat(d)
-    lag = 1 + day.toordinal() * 7919 % 14
-    past = [day - timedelta(days=lag + i) for i in range(WINDOW)]
+    lag = (day - date.fromisoformat(known)).days if known else 1 + day.toordinal() * 7919 % 14
+    past = [day - timedelta(days=lag + i) for i in range(window)]
     past = [p for p in past if p not in left_out() and (AGG / f"{p}.parquet").exists()]
     if to.exists() or day in left_out() or len(past) < MIN_DAYS:
         return 0
@@ -106,8 +111,8 @@ def one(d):
     lst = lambda folder: "[" + ",".join(f"'{folder}/{p}.parquet'" for p in past) + "]"
     longs = tuple(sorted(LONG))
     # whole trains, so an earlier stop of the same train is there too
-    c.execute(f"""create temp table e as select *, {CAT} cat, hour(t) h from '{DAYS}/{d}.parquet'
-      where hash(ride, 7) % 10000 < case when line in {longs} then 800 else 45 end""")
+    c.execute(f"""create temp table e as select *, {CAT} cat, hour(t) h from '{DAYS}/{d}.parquet' semi join '{COVERED}' using(eva)
+      where hash(ride, 7) % 10000 < case when line in {longs} then {800 * more} else {45 * more} end""")
     c.execute(f"""create temp table ht as select line, num, eva, is_dep, {SUMS} from read_parquet({lst(DAYS)}) semi join e using(line, num, eva, is_dep) group by all""")
     c.execute(f"""create temp table hx as select k, line, eva, is_dep, cat, h, sum(s) s, sum(l) l, sum(n) n, sum(c) c, sum(a) a from read_parquet({lst(AGG)}) group by all""")
     r = lambda t, x: f"({t}.{x}/nullif({t}.{'a' if x == 'c' else 'n'},0))::float"

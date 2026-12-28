@@ -183,12 +183,12 @@ function drawResults() {
 }
 function card(t, i, tags) {
   const a = t.legs[0], b = t.legs.at(-1), o = odds(t), n = t.legs.length - 1, k = 'c' + keyOf(t.legs).replace(/[^a-z0-9]/gi, '').slice(-60);
-  const crowd = t.legs.reduce((s, l) => Math.max(s, l.week?.busy ?? 0), 0);
+  const crowd = t.legs.reduce((s, l) => Math.max(s, l.week?.busy ?? 0), 0), shaky = Math.max(...t.legs.map(l => l.cancelRisk ?? 0)) >= .15;
   return `<a class="card trip" href="#/trip/${pack(t.legs.map(slim))}" data-found="${S.found.indexOf(t)}" style="--n:${i};view-transition-name:${k}">
     <div class="top"><div class="times">${clock(a.from, 'big')}<i></i>${clock(b.to, 'big')}</div>${verdict(o)}</div>
     ${strip(t)}
     <div class="sub"><span>${mins(a.from.sched, Date.now()) > 0 && mins(a.from.sched, Date.now()) < 90 ? `in ${left(a.from.real)} min` : day(a.from.sched)}, ${span(length(t))}, ${n ? `${n} change${n > 1 ? 's' : ''}` : 'direct'}${plat(a.from) ? `, ${a.from.track || a.from.usual.plan ? '' : 'usually '}platform ${esc(plat(a.from))}` : ''}${a.walk || b.after ? `, plus ${a.walk + (b.after || 0)} min walk` : ''}</span><span class="${o.tone}t">${esc(o.say)}</span></div>
-    ${tags.length || a.startsHere || crowd ? `<div class="tags">${tags.map(x => `<b>${x}</b>`).join('')}${a.startsHere ? '<span>First train starts here</span>' : ''}${crowd ? `<span>${icon('people')}Busy on ${crowd} of 7 days</span>` : ''}</div>` : ''}</a>`;
+    ${tags.length || a.startsHere || crowd || shaky ? `<div class="tags">${tags.map(x => `<b>${x}</b>`).join('')}${a.startsHere ? '<span>First train starts here</span>' : ''}${crowd ? `<span>${icon('people')}Busy on ${crowd} of 7 days</span>` : ''}${shaky ? '<span>Higher risk of cancellation</span>' : ''}</div>` : ''}</a>`;
 }
 
 /* ---------- saved trips ---------- */
@@ -351,7 +351,7 @@ function seat(l, b, run) {
 }
 /* The last seven days, and what they mean for today */
 function past(l, w, d) {
-  const n = w ? w.ran + w.cancelled : 0, some = d.legs.length > 1, notes = [some ? `${pct(l.arrRisk.late6)}% chance to arrive 6 min late or more. In 9 of 10 cases it is at most ${l.arrRisk.p90} min late.` : '', l.known === false ? 'There is little history for this train, so its delay is a rough guess.' : ''].filter(Boolean).join(' ');
+  const n = w ? w.ran + w.cancelled : 0, some = d.legs.length > 1, notes = [some ? `${pct(l.arrRisk.late6)}% chance to arrive 6 min late or more. In 9 of 10 cases it is at most ${l.arrRisk.p90} min late.` : '', l.cancelRisk != null ? `About ${pct(l.cancelRisk)}% chance that it is cancelled or skips your stop.` : '', l.known === false ? 'There is little history for this train, so its delay is a rough guess.' : ''].filter(Boolean).join(' ');
   return {name: 'cal', label: 'Last 7 days', value: n ? `${w.onTime} of ${n} on time` : w ? 'No times known' : 'No record', extra: n ? miniweek(w) : '',
     body: `${w ? `<p>${weekText(w)}${w.typical != null ? `, usually ${w.typical > 0 ? `${w.typical} min late` : 'punctual'}` : ''}.</p>${week(w, l.to.name)}` : '<p>No record for this train in the last week.</p>'}${notes ? `<p class="fine">${notes}</p>` : ''}`};
 }

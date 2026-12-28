@@ -28,6 +28,7 @@ from .names import Finder
 from .predictor import BERLIN, GRID, RAIL, Predictor, p_connection, summary
 from .tickets import covers
 from .transit import LOCAL, MODES, REGIONAL, Transitous, Upstream
+from .weather import Weather
 
 log = logging.getLogger("app")
 S: dict = {}
@@ -45,12 +46,16 @@ def settings(file=Path(__file__).resolve().parent.parent / ".env"):
 async def lifespan(_):
     settings()
     S["p"], S["t"], S["h"], S["c"], S["osm"], S["db"] = Predictor(), Transitous(), History(), Coverage(), Platforms(), Boards()
+    S["w"] = S["p"].weather = Weather()
+    first = asyncio.create_task(S["w"].load([]))
     S["find"] = Finder(S["p"].stations)
     S["by_eva"] = {s["eva"]: s for s in S["p"].stations}
     fresh = asyncio.create_task(S["h"].keep_fresh())
     yield
     fresh.cancel()
-    await asyncio.gather(fresh, return_exceptions=True)
+    first.cancel()
+    await asyncio.gather(fresh, first, return_exceptions=True)
+    await S["w"].client.aclose()
     await S["t"].client.aclose()
     await S["osm"].client.aclose()
     await S["c"].client.aclose()
@@ -258,6 +263,7 @@ async def search(frm: str = Query(alias="from"), to: str = Query(), when: dateti
         r = await find(a, b, zulu(when), arrive, cursor, ticket)
     except Upstream as e:
         raise HTTPException(502, str(e))
+    await S["w"].load([(l[k]["lat"], l[k]["lon"]) for i in r.get("itineraries", []) for l in i["legs"] if is_rail(l) for k in ("from", "to")])
     return {"trips": await asyncio.to_thread(rate, r.get("itineraries", [])), "next": r.get("nextPageCursor"), "previous": r.get("previousPageCursor")}
 
 
@@ -294,7 +300,7 @@ def odds(itineraries):
             announced = leg["from"]["delay"] if l.get("realTime") and leg["from"]["delay"] > 0 else None
             if leg["rail"]:
                 rows = P.rows(leg["name"], leg["short"], [
-                    {"evas": P.evas(leg[k]["lat"], leg[k]["lon"], leg[k]["stopId"]), "when": ts(leg[k]["sched"]), "is_dep": k == "from",
+                    {"evas": P.evas(leg[k]["lat"], leg[k]["lon"], leg[k]["stopId"]), "lat": leg[k]["lat"], "lon": leg[k]["lon"], "when": ts(leg[k]["sched"]), "is_dep": k == "from",
                      "stop_no": (1 if k == "from" else leg["stopCount"] + 2) if leg["startsHere"] else None,  # as in the live view
                      "cur": announced or 0, "lead": minutes(ts(leg[k]["sched"]), ts(leg["from"]["sched"]))} for k in ("from", "to")])
                 leg["known"] = bool(rows[1]["n_train"] or rows[1]["n_line"])
@@ -308,6 +314,10 @@ def odds(itineraries):
     for model, group in ((P.before_trip, [j for j in jobs if j[2] is None]), (P.during_trip, [j for j in jobs if j[2] is not None])):
         dist = model([r for _, rows, _ in group for r in rows])
         by_leg |= {id(leg): (dist[2 * i], dist[2 * i + 1]) for i, (leg, *_) in enumerate(group)}
+    ask = [j for j in jobs if j[2] is None and not j[0]["cancelled"] and j[0]["known"]]  # no guess for trains without history, often abroad
+    off = P.cancelled([r for _, rows, _ in ask for r in rows])
+    for i, (leg, *_) in enumerate(ask):
+        leg["cancelRisk"] = round(max(off[2 * i: 2 * i + 2]), 3)
     return [(t, [by_leg.get(id(l), (point(0), point(0))) for l in t["legs"]]) for t in trips]
 
 
@@ -447,12 +457,14 @@ def track(leg: Leg, trip_id, fetched, trip, now):
         elif not leg.rail:
             result[j] = point(v["delay"])
         else:
-            rows.append({"evas": P.evas(v["lat"], v["lon"], v["stopId"]), "when": ts(v["sched"]), "is_dep": k == "from", "stop_no": i + 1,
+            rows.append({"evas": P.evas(v["lat"], v["lon"], v["stopId"]), "lat": v["lat"], "lon": v["lon"], "when": ts(v["sched"]), "is_dep": k == "from", "stop_no": i + 1,
                          "cur": cur or 0, "lead": max(0, minutes(ts(v["sched"]), origin)) if origin else 0, "stops_ahead": max(1, i - (passed or 0))})
             slot.append((j, v))
     if rows:
         feats = P.rows(leg.name, leg.short, rows)
         ds = P.before_trip(feats) if cur is None else P.during_trip(feats)
+        if cur is None and not out["cancelled"] and len(feats) == 2 and (feats[1]["n_train"] or feats[1]["n_line"]):
+            out["cancelRisk"] = round(max(P.cancelled(feats)), 3)
         for d, (j, v) in zip(ds, slot):
             result[j] = not_before(d, minutes(now, ts(v["sched"]))) if now > ts(v["sched"]) else d
     return out, tuple(result)
@@ -462,6 +474,7 @@ async def status(legs):
     """Live view and delay distributions for each leg."""
     now = datetime.now(timezone.utc)
     got = await asyncio.gather(*(fetch_leg(l) for l in legs), return_exceptions=True)
+    await S["w"].load([(s.lat, s.lon) for l in legs if l.rail for s in (l.frm, l.to)])
     return await asyncio.to_thread(_status, legs, got, now)
 
 
@@ -480,7 +493,7 @@ def _status(saved, got, now):
                  "from": v(leg.frm), "to": v(leg.to), "stops": [], "position": None, "alerts": [], "missing": True}
             if leg.rail:
                 P = S["p"]
-                d = tuple(P.before_trip(P.rows(leg.name, leg.short, [{"evas": P.evas(s.lat, s.lon, s.stopId), "when": ts(s.sched), "is_dep": x} for s, x in ((leg.frm, True), (leg.to, False))])))
+                d = tuple(P.before_trip(P.rows(leg.name, leg.short, [{"evas": P.evas(s.lat, s.lon, s.stopId), "lat": s.lat, "lon": s.lon, "when": ts(s.sched), "is_dep": x} for s, x in ((leg.frm, True), (leg.to, False))])))
             else:
                 d = (point(0), point(0))
         legs.append(o)
