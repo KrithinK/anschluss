@@ -64,6 +64,19 @@ export function strip(t, now) {
     ${now > a && now < b ? `<i class="now" style="left:${(now - a) / len * 100}%"></i>` : ''}</div>`;
 }
 
+/* Walks: how long and how far. Older saved trips only know the minutes */
+export const far = m => m < 30 ? '' : m < 950 ? `${Math.max(50, Math.round(m / 50) * 50)} m` : `${(m / 1000).toFixed(1)} km`;
+export const foot = (n, m) => `${Math.max(1, n)} min${far(m || 0) ? ` (${far(m)})` : ''}`;
+/* For trips with a bus, a tram or a door at one end: all walking in one line, and where it is */
+export function walks(t) {
+  const a = t.legs[0], z = t.legs.at(-1), mid = t.legs.slice(1);
+  if (!a.walk && !z.after && t.legs.every(l => l.rail)) return '';
+  const sum = (k, last) => t.legs.reduce((s, l) => s + (l[k] || 0), 0) + (z[last] || 0), all = sum('walk', 'after');
+  if (!all) return '';
+  const parts = [a.walk ? `${a.walk} min to ${esc(a.from.name)}` : '', ...mid.map(l => l.walk ? `${l.walk} min ${l.from.name === t.legs[t.legs.indexOf(l) - 1].to.name ? 'changing at' : 'over to'} ${esc(l.from.name)}` : ''), z.after ? `${z.after} min at the end` : ''].filter(Boolean);
+  return `<div class="walks">${icon('walk')}<p><b>Walk ${foot(all, sum('walkM', 'afterM'))}</b>${parts.length > 1 ? ' in total' : ''}<span>${parts.join(', ')}</span></p></div>`;
+}
+
 export function clock(s, cls = '') {
   if (s.cancelled) return `<span class="clock ${cls}"><s>${fmt(s.sched)}</s><em class="bad">off</em></span>`;
   return `<span class="clock ${cls}"><b data-v="${fmt(s.real || s.sched)}">${fmt(s.real || s.sched)}</b>${s.delay ? `<em class="${s.delay > 0 ? lateTone(s.delay) : 'good'}">${s.delay > 0 ? '+' : ''}${s.delay}</em>` : ''}</span>`;

@@ -1,4 +1,4 @@
-import {left, between, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, verdict, versus, arrival, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalNow, signalText, retime, levels, NETS, WHY, plat} from './parts.js?v=2';
+import {left, between, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, verdict, versus, arrival, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalNow, signalText, retime, levels, NETS, WHY, plat, foot, walks} from './parts.js?v=2';
 import {drawMap, recolour, moveTrain, probeAt, closeMap, hasMap} from './map.js?v=2';
 
 const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -30,11 +30,11 @@ const networkPick = key => choice('network', 'network' + key, 'My mobile network
 const ticketSay = () => ({db: 'Leaves out FlixTrain and other companies with their own tickets.', d: 'Regional trains, plus the few IC and ICE sections open to it.'})[mine.ticket] ?? '';
 
 /* ---------- moving between screens ---------- */
-const slim = l => { const s = x => ({name: x.name, lat: x.lat, lon: x.lon, stopId: x.stopId, sched: x.sched}); return {tripId: l.tripId, name: l.name, short: l.short, rail: l.rail, walk: l.walk, after: l.after || 0, from: s(l.from), to: s(l.to)}; };
+const slim = l => { const s = x => ({name: x.name, lat: x.lat, lon: x.lon, stopId: x.stopId, sched: x.sched}); return {tripId: l.tripId, name: l.name, short: l.short, rail: l.rail, walk: l.walk, after: l.after || 0, walkM: l.walkM || 0, afterM: l.afterM || 0, from: s(l.from), to: s(l.to)}; };
 const pack = legs => { const s = x => [x.name, +x.lat.toFixed(5), +x.lon.toFixed(5), x.stopId, x.sched];
-  return btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(legs.map(l => [l.tripId, l.name, l.short, l.rail ? 1 : 0, l.walk, s(l.from), s(l.to), l.after || 0]))))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', ''); };
+  return btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(legs.map(l => [l.tripId, l.name, l.short, l.rail ? 1 : 0, l.walk, s(l.from), s(l.to), l.after || 0, l.walkM || 0, l.afterM || 0]))))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', ''); };
 const unpack = t => { const s = x => ({name: String(x[0]), lat: +x[1], lon: +x[2], stopId: x[3], sched: String(x[4])});
-  return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(t.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0)))).map(l => ({tripId: String(l[0]), name: String(l[1]), short: String(l[2]), rail: !!l[3], walk: +l[4], from: s(l[5]), to: s(l[6]), after: +l[7] || 0})); };
+  return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(t.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0)))).map(l => ({tripId: String(l[0]), name: String(l[1]), short: String(l[2]), rail: !!l[3], walk: +l[4], from: s(l[5]), to: s(l[6]), after: +l[7] || 0, walkM: +l[8] || 0, afterM: +l[9] || 0})); };
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
 const keyOf = legs => legs.map(l => l.short + l.from.sched).join('|');
 
@@ -111,8 +111,16 @@ function wireForm() {
     search();
   };
 }
+/* Phones: the keyboard covers the lower half of the page without the page knowing. So the field you type in moves to the top,
+   and its suggestions only get the space that is left above the keyboard (visualViewport is the part you really see) */
+const touch = matchMedia('(pointer:coarse)'), eye = window.visualViewport;
+const fitList = list => { const seen = eye ? eye.offsetTop + eye.height : innerHeight; list.style.maxHeight = touch.matches ? `${Math.max(120, seen - list.getBoundingClientRect().top - 10)}px` : ''; };
+function makeRoom(input, list) {
+  if (touch.matches && document.activeElement === input) { const gap = input.closest('.field').getBoundingClientRect().top - (eye?.offsetTop ?? 0) - 10; if (Math.abs(gap) > 4) scrollBy({top: gap, behavior: 'instant'}); }
+  fitList(list);
+}
 function picker(id) {
-  const input = $('#' + id), list = $('#list-' + id);
+  const input = $('#' + id), list = $('#list-' + id), room = () => makeRoom(input, list);
   let hits = [], spots = [], at = -1, wait, later, seq = 0;
   const all = () => [...hits, ...spots];
   const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); at = -1; };
@@ -120,9 +128,10 @@ function picker(id) {
   const mark = (name, q) => { const i = name.toLowerCase().indexOf(q.toLowerCase()); return i < 0 ? esc(name) : esc(name.slice(0, i)) + `<b>${esc(name.slice(i, i + q.length))}</b>` + esc(name.slice(i + q.length)); };
   const draw = () => {
     list.innerHTML = all().map((s, i) => `<li role="option" id="${id}-${i}" aria-selected="${i === at}" data-i="${i}" class="${s.kind ? 'spot' : ''}" style="--n:${i}">${s.kind ? icon('pin') : ''}<span>${mark(s.name, input.value.trim())}</span></li>`).join('');
-    list.hidden = !all().length; input.setAttribute('aria-expanded', String(!!all().length)); if (at >= 0) input.setAttribute('aria-activedescendant', `${id}-${at}`);
+    list.hidden = !all().length; room(); input.setAttribute('aria-expanded', String(!!all().length)); if (at >= 0) input.setAttribute('aria-activedescendant', `${id}-${at}`);
   };
-  input.onfocus = () => input.select();
+  input.onfocus = () => { input.select(); if (touch.matches) { document.body.classList.add('typing'); room(); eye?.addEventListener('resize', room); eye?.addEventListener('scroll', limit); } };
+  const limit = () => fitList(list);
   input.oninput = () => {
     delete picked[id]; clearTimeout(wait); clearTimeout(later); spots = [];
     const typed = input.value.trim(), mineNow = () => !picked[id] && input.isConnected && input.value.trim() === typed;
@@ -137,7 +146,8 @@ function picker(id) {
     if (e.key === 'Enter') { choose(all()[Math.max(at, 0)]); e.preventDefault(); }
     if (e.key === 'Escape') close();
   };
-  input.onblur = () => setTimeout(close, 150);
+  input.onblur = () => { eye?.removeEventListener('resize', room); eye?.removeEventListener('scroll', limit);
+    setTimeout(() => { close(); if (!document.activeElement?.closest('.field')) document.body.classList.remove('typing'); }, 150); };
   list.onmousedown = e => { const li = e.target.closest('li'); if (li) { e.preventDefault(); choose(all()[li.dataset.i]); } };
 }
 
@@ -187,7 +197,8 @@ function card(t, i, tags) {
   return `<a class="card trip" href="#/trip/${pack(t.legs.map(slim))}" data-found="${S.found.indexOf(t)}" style="--n:${i};view-transition-name:${k}">
     <div class="top"><div class="times">${clock(a.from, 'big')}<i></i>${clock(b.to, 'big')}</div>${verdict(o)}</div>
     ${strip(t)}
-    <div class="sub"><span>${mins(a.from.sched, Date.now()) > 0 && mins(a.from.sched, Date.now()) < 90 ? `in ${left(a.from.real)} min` : day(a.from.sched)}, ${span(length(t))}, ${n ? `${n} change${n > 1 ? 's' : ''}` : 'direct'}${plat(a.from) ? `, ${a.from.track || a.from.usual.plan ? '' : 'usually '}platform ${esc(plat(a.from))}` : ''}${a.walk || b.after ? `, plus ${a.walk + (b.after || 0)} min walk` : ''}</span><span class="${o.tone}t">${esc(o.say)}</span></div>
+    <div class="sub"><span>${mins(a.from.sched, Date.now()) > 0 && mins(a.from.sched, Date.now()) < 90 ? `in ${left(a.from.real)} min` : day(a.from.sched)}, ${span(length(t))}, ${n ? `${n} change${n > 1 ? 's' : ''}` : 'direct'}${plat(a.from) ? `, ${a.from.track || a.from.usual.plan ? '' : 'usually '}platform ${esc(plat(a.from))}` : ''}</span><span class="${o.tone}t">${esc(o.say)}</span></div>
+    ${walks(t)}
     ${tags.length || a.startsHere || crowd || shaky ? `<div class="tags">${tags.map(x => `<b>${x}</b>`).join('')}${a.startsHere ? '<span>First train starts here</span>' : ''}${crowd ? `<span>${icon('people')}Busy on ${crowd} of 7 days</span>` : ''}${shaky ? '<span>Higher risk of cancellation</span>' : ''}</div>` : ''}</a>`;
 }
 
@@ -417,11 +428,12 @@ function extras(d) {
   }).join('');
   return sets && `<section class="extras"><h2>Good to know</h2>${sets}</section>`;
 }
-const hike = (big, small) => `<li class="hike">${icon('walk')}<p><b>${esc(big)}</b> ${esc(small)}</p></li>`;
+const hike = (big, small) => `<li class="hike">${icon('walk')}<p><b>${esc(big)}</b><span>${esc(small)}</span></p></li>`;
 function change(l, i, d) {
   const c = l.connection, p = d.legs[i - 1], now = Date.now(), done = ms(l.from.real) < now, live = mins(l.from.real || l.from.sched, p.to.real || p.to.sched), b = S.cur.extra.boarding?.[i - 1];
-  const say = c.p === 0 ? 'This change does not work any more' : `${live} min to change${live !== c.gap ? ` (planned ${c.gap})` : ''}, ${b?.same ? 'same platform' : `about ${Math.max(1, c.walk)} min on foot`}`;
-  return `<li class="change ${tone(c.p)}" style="--n:${i}">${ring(c.p, 'mid')}<div><h3>${done ? 'Changed at' : 'Change at'} ${esc(l.from.name)}</h3><p>${say}</p></div>
+  const say = c.p === 0 ? 'This change does not work any more' : `${live} min to change${live !== c.gap ? ` (planned ${c.gap})` : ''}${b?.same ? ', same platform' : ''}`, moved = l.from.name !== p.to.name;
+  const onFoot = b?.same ? '' : `<p class="foot">${icon('walk')}<b>Walk ${foot(c.walk, l.walkM)}</b>${moved ? ` from ${esc(p.to.name)}` : ''}</p>`;
+  return `<li class="change ${tone(c.p)}" style="--n:${i}">${ring(c.p)}<div><h3>${done ? 'Changed at' : 'Change at'} ${esc(l.from.name)}</h3><p>${say}</p>${onFoot}</div>
     ${done ? '' : `<div class="pair">${ms(p.from.real || p.from.sched) > now ? `<button class="btn" data-swap="earlier" data-at="${i}">${icon('earlier')}Arrive earlier</button>` : ''}<button class="btn" data-swap="later" data-at="${i}">Leave later${icon('later')}</button><button class="btn" data-food="${i}:0">${icon('food')}Food</button></div>`}</li>`;
 }
 function drawTrip() {
@@ -439,7 +451,7 @@ function drawTrip() {
   $('#main').innerHTML = `<div class="tools"><button class="btn ${c.id ? 'on' : 'main'}" data-act="follow">${icon('star')}<span>${c.id ? 'Following' : 'Follow this trip'}</span></button>
       <button class="btn" data-act="share">${icon('share')}Share</button><button class="btn" data-act="calendar">${icon('cal')}Calendar</button>
       ${'Notification' in window && Notification.permission === 'default' ? `<button class="btn" data-act="alerts">${icon('bell')}Alerts</button>` : ''}</div>
-    <ol class="line-up ${first ? 'fresh' : ''}">${d.legs[0].walk ? hike(`Start walking by ${fmt(ms(a.real || a.sched) / 1000 - d.legs[0].walk * 60)}`, `${d.legs[0].walk} min on foot to ${a.name}`) : ''}${d.legs.map((l, i) => (l.connection ? change(l, i, d) : '') + leg(l, i, d)).join('')}${d.legs.at(-1).after ? hike(`There by about ${fmt(ms(b.real || b.sched) / 1000 + d.legs.at(-1).after * 60)}`, `${d.legs.at(-1).after} min on foot from ${b.name}`) : ''}</ol>
+    <ol class="line-up ${first ? 'fresh' : ''}">${d.legs[0].walk ? hike(`Walk ${foot(d.legs[0].walk, d.legs[0].walkM)} to ${a.name}`, `Start by ${fmt(ms(a.real || a.sched) / 1000 - d.legs[0].walk * 60)}`) : ''}${d.legs.map((l, i) => (l.connection ? change(l, i, d) : '') + leg(l, i, d)).join('')}${d.legs.at(-1).after ? hike(`Walk ${foot(d.legs.at(-1).after, d.legs.at(-1).afterM)} from ${b.name}`, `There by about ${fmt(ms(b.real || b.sched) / 1000 + d.legs.at(-1).after * 60)}`) : ''}</ol>
     ${extras(d)}
     ${ms(a.real || a.sched) < Date.now() ? '' : `<div class="whole"><h2>Whole trip</h2><div class="pair"><button class="btn" data-swap="earlier" data-at="${n}">${icon('earlier')}Travel earlier</button><button class="btn" data-swap="later" data-at="0">Travel later${icon('later')}</button></div></div>`}
     <p class="stamp"><button class="icon" id="now" data-act="refresh" aria-label="Refresh">${icon('refresh')}</button><span>${d.now ? `${c.failed ? '<b class="badt">No connection.</b> Estimated from the live data of' : 'Live data from'} ${new Date(Math.min(...d.legs.map(l => l.fetched ?? d.now)) * 1000).toLocaleTimeString('de-DE')}. ${c.failed ? 'Trying again every 20 seconds.' : 'Updates every minute, estimated in between.'}` : c.failed ? '<b class="badt">Update failed.</b> Trying again every 20 seconds.' : 'Getting live data…'}</span></p>`;
@@ -515,7 +527,7 @@ function drawAlso() {
   if (box.dataset.now !== html) { box.dataset.now = html; box.innerHTML = html; }
 }
 function take(k) {
-  const c = S.cur, i = sheet.also, old = c.legs[i], l = {...c.extra.also[i].trips[k].legs[0], walk: old.walk, after: old.after};
+  const c = S.cur, i = sheet.also, old = c.legs[i], l = {...c.extra.also[i].trips[k].legs[0], walk: old.walk, after: old.after, walkM: old.walkM, afterM: old.afterM};
   pick(c.legs.length > 1 ? {legs: c.legs.map((x, j) => j === i ? l : x)} : {...c.extra.also[i].trips[k], legs: [l]}, c.legs.length === 1);
 }
 /* Food near a stop: how long it takes there and back, and whether your train still works out */

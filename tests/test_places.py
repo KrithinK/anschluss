@@ -47,7 +47,7 @@ def test_addresses(client, monkeypatch):
 def test_door_to_door(client, monkeypatch):
     t = datetime.now(timezone.utc) + timedelta(hours=2)
     at = lambda n, m, lat=50.943, lon=6.958: {"name": n, "lat": lat, "lon": lon, "stopId": None, "track": None, **{k: iso(t + timedelta(minutes=m)) for k in ("departure", "scheduledDeparture", "arrival", "scheduledArrival")}}
-    walk = lambda a, b, s: {"mode": "WALK", "duration": s, "from": {"name": a}, "to": {"name": b}}
+    walk = lambda a, b, s: {"mode": "WALK", "duration": s, "distance": s * 1.2, "from": {"name": a}, "to": {"name": b}}
     trip = {"startTime": iso(t), "endTime": iso(t), "legs": [
         walk("START", "Stop", 300), {"mode": "BUS", "tripId": "b", "displayName": "100", "from": at("Stop", 5), "to": at("Köln Hbf", 15)},
         walk("Köln Hbf", "Köln Hbf", 120), {"mode": "HIGHSPEED_RAIL", "tripId": "i", "displayName": "ICE 9", "tripShortName": "9", "from": at("Köln Hbf", 25), "to": at("Mannheim", 90, 49.479, 8.469)}, walk("Mannheim", "END", 480)]}
@@ -60,6 +60,7 @@ def test_door_to_door(client, monkeypatch):
     for ticket in ("any", "db"):  # the bus does not count against a DB ticket
         [x] = client.get("/api/search", params={"from": "50.93000,6.94000", "to": "8000244", "ticket": ticket}).json()["trips"]
         assert [l["name"] for l in x["legs"]] == ["Bus 100", "ICE 9"] and (x["legs"][0]["walk"], x["legs"][1]["walk"], x["legs"][1]["after"]) == (5, 2, 8)
+        assert (x["legs"][0]["walkM"], x["legs"][1]["walkM"], x["legs"][1]["afterM"]) == (360, 144, 576)
         assert asked["a"] == "50.93,6.94" and "BUS" in asked["modes"]
 
 

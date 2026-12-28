@@ -286,16 +286,18 @@ def odds(itineraries):
     """Planner itineraries -> [(trip, one pair of delay distributions per leg)]."""
     P, trips, jobs = S["p"], [], []
     for it in itineraries:
-        legs, walk = [], 0
+        legs, walk, metres = [], 0, 0
         for l in it["legs"]:
             if l["mode"] == "WALK":
                 walk += round(l["duration"] / 60)
+                metres += round(l.get("distance") or 0)
                 continue
             leg = {"tripId": l["tripId"], "name": title(l), "short": l.get("tripShortName") or "",
                    "headsign": l.get("headsign"), "operator": l.get("agencyName"), "rail": is_rail(l), "cancelled": bool(l.get("cancelled")),
                    "from": stop_view(l["from"], True), "to": stop_view(l["to"], False), "walk": walk if legs or it["legs"][0]["from"]["name"] == "START" else 0, "after": 0,
+                   "walkM": metres if legs or it["legs"][0]["from"]["name"] == "START" else 0, "afterM": 0,
                    "startsHere": near(l.get("tripFrom"), l["from"]), "stopCount": len(l.get("intermediateStops") or []), "tickets": tickets(l)}
-            walk = 0
+            walk = metres = 0
             # A delay that is already announced beats any statistic
             announced = leg["from"]["delay"] if l.get("realTime") and leg["from"]["delay"] > 0 else None
             if leg["rail"]:
@@ -307,7 +309,7 @@ def odds(itineraries):
                 jobs.append((leg, rows, announced))
             legs.append(leg)
         if legs and it["legs"][-1]["mode"] == "WALK" and it["legs"][-1]["to"]["name"] == "END":
-            legs[-1]["after"] = walk
+            legs[-1] |= {"after": walk, "afterM": metres}
         if legs:
             trips.append({"legs": legs})
     by_leg = {}
@@ -388,6 +390,8 @@ class Leg(BaseModel):
     rail: bool = True
     walk: int = 0
     after: int = 0  # minutes on foot from the last station to the door
+    walkM: int = 0  # the same in metres, 0 if unknown
+    afterM: int = 0
     frm: Stop = Field(alias="from")
     to: Stop
 
@@ -434,7 +438,7 @@ def track(leg: Leg, trip_id, fetched, trip, now):
     if a is None or b is None:
         raise ValueError("stop not found in trip")
     live = bool(t.get("realTime"))
-    out = {"tripId": trip_id, "name": leg.name, "short": leg.short, "rail": leg.rail, "walk": leg.walk, "after": leg.after, "live": live, "fetched": fetched,
+    out = {"tripId": trip_id, "name": leg.name, "short": leg.short, "rail": leg.rail, "walk": leg.walk, "after": leg.after, "walkM": leg.walkM, "afterM": leg.afterM, "live": live, "fetched": fetched,
            "cancelled": bool(t.get("cancelled")), "headsign": t.get("headsign"), "operator": t.get("agencyName"), "startsHere": a == 0,
            "tickets": covers(leg.name, train_number(leg.short), t.get("agencyName"), *((nice(s), s.get("stopId")) for s in (stops[a], stops[b]))), "from": stop_view(stops[a], True), "to": stop_view(stops[b], False),
            "alerts": [x.get("headerText") for x in t.get("alerts") or [] if x.get("headerText")][:3]}
@@ -489,7 +493,7 @@ def _status(saved, got, now):
             log.warning("no live data for %s: %s", leg.name, e)
             problems.append(leg.name)
             v = lambda s: {**s.model_dump(), "real": s.sched, "delay": 0, "track": None, "schedTrack": None, "cancelled": False}
-            o = {"tripId": leg.tripId, "name": leg.name, "short": leg.short, "rail": leg.rail, "walk": leg.walk, "after": leg.after, "live": False, "cancelled": False,
+            o = {"tripId": leg.tripId, "name": leg.name, "short": leg.short, "rail": leg.rail, "walk": leg.walk, "after": leg.after, "walkM": leg.walkM, "afterM": leg.afterM, "live": False, "cancelled": False,
                  "from": v(leg.frm), "to": v(leg.to), "stops": [], "position": None, "alerts": [], "missing": True}
             if leg.rail:
                 P = S["p"]
@@ -558,11 +562,11 @@ async def swap(q: Swap):
     async def join(new, nd):
         full, dists = (new + [dict(l) for l in kept], nd + kd) if early else ([dict(l) for l in kept] + new, kd + nd)
         if 0 < (i := len(new) if early else at) < len(full):
-            full[i]["walk"] = await walk_minutes(full[i - 1]["to"], full[i]["from"], legs[at].walk)
+            full[i]["walk"], full[i]["walkM"] = await walk_between(full[i - 1]["to"], full[i]["from"], legs[at])
         if early or at == 0:
-            full[0]["walk"] = legs[0].walk
+            full[0] |= {"walk": legs[0].walk, "walkM": legs[0].walkM}
         if not early or at == n:
-            full[-1]["after"] = legs[-1].after
+            full[-1] |= {"after": legs[-1].after, "afterM": legs[-1].afterM}
         trip = {"legs": full}
         finish(trip, dists)
         return trip | {"changed": [0, len(new)] if early else [at, len(full)], "earlier": minutes(ts(legs[0].frm.sched), ts(full[0]["from"]["sched"])),
@@ -575,13 +579,13 @@ async def swap(q: Swap):
     return {"options": trips}
 
 
-async def walk_minutes(a, b, usual):
-    """Walk between two platforms, never less than the planner's usual two minutes."""
+async def walk_between(a, b, usual):
+    """Minutes and metres between two platforms, never less than the planner's usual two minutes."""
     try:
         w = await S["t"].walk(a["stopId"], b["stopId"]) if a.get("stopId") and b.get("stopId") else None
     except Upstream:
         w = None
-    return max(2, math.ceil(w[0])) if w and w[1] > 5 else max(2, usual)
+    return (max(2, math.ceil(w[0])), round(w[1])) if w and w[1] > 5 else (max(2, usual.walk), usual.walkM)
 
 
 async def ride(leg: Leg):

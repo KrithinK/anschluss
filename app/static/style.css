@@ -177,3 +177,8 @@ footer{padding-block:22px max(28px,env(safe-area-inset-bottom));font-size:13px;c
 @media (prefers-reduced-motion:reduce){*,::before,::after,::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important;transition:none!important}.t1{transform:translateX(737px)}.me{transform:translateY(35px)}}
 .hike{display:flex;gap:10px;align-items:center;padding:12px 14px;margin:0 0 18px;border-radius:12px;background:var(--sink);list-style:none}.hike p{margin:0;font-size:15px}.leg+.hike{margin:18px 0 0}
 .list li.spot{display:flex;gap:8px;align-items:center}.list .spot .i{flex:none;width:18px;height:18px;color:var(--soft)}
+.hike b,.hike span{display:block}.hike span{color:var(--soft)}.hike .i,.walks .i,.foot .i{flex:none}
+.walks{display:flex;gap:9px;align-items:center;margin-top:12px;padding:9px 12px;border-radius:10px;background:var(--sink)}.walks p{margin:0;font-size:15px;line-height:1.35}.walks b{font-size:16px;font-weight:800}.walks span{display:block;color:var(--soft);font-size:14px}
+.change p.foot{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px;color:var(--ink);font-weight:400}.change .foot .i{width:18px;height:18px}
+/* while typing on a phone: room to scroll the field to the top, and nothing cuts off or covers the suggestions */
+.list{overflow-y:auto;overscroll-behavior:contain}body.typing{padding-bottom:70vh}body.typing .poster{overflow:visible;z-index:5}
