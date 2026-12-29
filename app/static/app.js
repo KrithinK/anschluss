@@ -473,7 +473,11 @@ function drawHomeMain() {
     <a class="pulse-card" href="#/settings" style="--n:2"><div class="pulse-top"><h3>Track mobile signal</h3><div class="pulse-sig" aria-hidden="true"><i></i><i></i><i class="s2"></i><i class="s1"></i><i class="s0"></i><i></i><i></i></div></div><p>${esc(netSay)} — tunnels & dead zones mapped over time.</p></a>
     <a class="pulse-card" href="#/settings" style="--n:3"><div class="pulse-top"><h3>Sync & offline PWA</h3><span class="pulse-badge"><i class="sync-dot ${installPrompt || sync.key ? (syncErr || sync.dirty ? 'warn' : '') : 'off'}"></i>${pwaCardBadge}</span></div><p>${esc(pwaCardText)}</p></a>
   </div></section>`;
+  const installBar = installPrompt && !isStandalone()
+    ? `<div class="install-banner"><div class="ib-txt"><b>Install Anschluss app</b><small>Faster launch, full-screen view &amp; stronger offline trip storage.</small></div><div class="ib-acts"><button type="button" class="btn main" data-act="install">${icon('download')}Install</button></div></div>`
+    : '';
   $('#main').innerHTML = `<div class="home-dash">`
+    + installBar
     + (live ? `<section>${nowTravellingCard(live)}</section>` : '')
     + (up.length ? `<section><h2>${live ? 'Up next' : 'Your next trip'}</h2>${savedCard(up[0])}</section>` : '')
     + `<div class="bento two">${leftSec}${rightSec}</div>`
@@ -676,18 +680,45 @@ function search() {
   markDirty();
   const q = new URLSearchParams({from: from.id, to: to.id, arrive: String(whenMode === 'arrive')});
   if (whenMode !== 'now') q.set('when', $('#when')?.value || whenValue || berlinNow());
-  Object.assign(S, {query: q, names: [from.name, to.name], ends: [from, to], found: [], next: null, previous: null, sort: mine.sort, error: '', loading: true, scroll: 0});
+  Object.assign(S, {query: q, names: [from.name, to.name], ends: [from, to], found: [], next: null, previous: null, sort: mine.sort, error: '', loading: true, scroll: 0, freshKeys: null, cue: null});
   go('#/results'); load();
 }
 async function load(cursor, side = 'next') {
   looking?.abort(); const ctl = looking = new AbortController(), q = new URLSearchParams(S.query); q.set('ticket', mine.ticket); if (cursor) q.set('cursor', cursor);
+  const anchorKey = cursor && side === 'previous' && S.found.length ? keyOf(S.found[0].legs) : null;
+  const anchorTop = anchorKey ? $(`[data-trip-key="${CSS.escape(anchorKey)}"]`)?.getBoundingClientRect().top ?? null : null;
   S.loading = true; S.error = '';
+  let added = [];
   try {
     const d = await api('/api/search?' + q, null, ctl.signal), seen = new Set(S.found.map(t => keyOf(t.legs)));
-    S.found.push(...d.trips.filter(t => !seen.has(keyOf(t.legs)))); S.found.sort(byTime);
-    if (!cursor) { S.next = d.next; S.previous = d.previous; } else S[side] = d[side];
+    added = d.trips.filter(t => !seen.has(keyOf(t.legs))).sort(byTime);
+    S.found.push(...added); S.found.sort(byTime);
+    if (!cursor) { S.next = d.next; S.previous = d.previous; S.freshKeys = null; S.cue = null; }
+    else {
+      S[side] = d[side];
+      if (added.length) {
+        S.freshKeys = new Set(added.map(t => keyOf(t.legs)));
+        S.cue = side === 'previous'
+          ? {side, targetKey: keyOf(added.at(-1).legs), more: added.length - 1, edgeKey: keyOf(added[0].legs)}
+          : {side, targetKey: keyOf(added[0].legs), more: added.length - 1, edgeKey: keyOf(added.at(-1).legs)};
+      } else toast(side === 'previous' ? 'No earlier trains found' : 'No later trains found');
+    }
   } catch (e) { if (e.name === 'AbortError') return; S.error = e.message; }
-  S.loading = false; if (S.view === 'results') drawResults();
+  S.loading = false;
+  if (S.view !== 'results') return;
+  drawResults();
+  if (cursor && added.length && S.sort === 'time') {
+    if (side === 'previous' && anchorKey && anchorTop != null) {
+      const aEl = $(`[data-trip-key="${CSS.escape(anchorKey)}"]`);
+      if (aEl) scrollBy({top: aEl.getBoundingClientRect().top - anchorTop, behavior: 'instant'});
+    }
+    const targetEl = S.cue && $(`[data-trip-key="${CSS.escape(S.cue.targetKey)}"]`);
+    if (targetEl) requestAnimationFrame(() => {
+      const pad = side === 'previous' ? 92 : 76;
+      const top = Math.max(0, scrollY + targetEl.getBoundingClientRect().top - pad);
+      scrollTo({top, behavior: still.matches ? 'auto' : 'smooth'});
+    });
+  }
 }
 const byTime = (a, b) => ms(a.legs[0].from.sched) - ms(b.legs[0].from.sched);
 const length = t => mins(t.legs.at(-1).to.sched, t.legs[0].from.sched);
@@ -698,22 +729,34 @@ function drawResults() {
   $('#head').innerHTML = `<div class="mini-head"><div class="mh-main"><a class="icon" href="#/" aria-label="Change the search">${icon('back')}</a><div><h1>${esc(S.names[0])} <span class="to">${icon('later')}</span> ${esc(S.names[1])}</h1><p>${S.query.get('arrive') === 'true' ? 'Arrive by' : 'Leave'} ${w ? `${day(w)}, ${w.slice(11, 16)}` : 'now'}</p></div></div>${S.ends ? `<button class="icon mh-act ${starred ? 'fav-on' : ''}" data-act="star-route" aria-label="${starred ? 'Remove starred route' : 'Star this route'}" title="${starred ? 'Remove starred route' : 'Star this route'}">${icon('fav')}</button>` : ''}</div>${S.loading ? '<div class="busy" role="progressbar" aria-label="Looking for trains"><i></i></div>' : ''}`;
   const list = [...S.found].sort(S.sort === 'safe' ? (a, b) => odds(b).rank - odds(a).rank || byTime(a, b) : S.sort === 'fast' ? (a, b) => length(a) - length(b) || byTime(a, b) : byTime);
   const best = list.length > 2 ? Math.max(...list.map(t => odds(t).rank)) : 2, fast = list.length > 2 ? Math.min(...list.map(length)) : 0;
-  const fresh = !$('.results');
+  const fresh = !$('.results'), cue = S.sort === 'time' ? S.cue : null;
+  const itemsHtml = list.map((t, i) => {
+    const tk = keyOf(t.legs), c = card(t, i, [odds(t).rank === best && 'Safest', length(t) === fast && 'Fastest'].filter(Boolean));
+    if (cue && cue.targetKey === tk) {
+      if (cue.side === 'previous') {
+        const msg = cue.more > 0 ? `↑ ${cue.more} more earlier train${cue.more === 1 ? '' : 's'} above · scroll up` : '↑ Earlier train loaded';
+        return `<button type="button" class="page-cue up" data-scroll-key="${esc(cue.edgeKey)}">${msg}</button>${c}`;
+      }
+      const msg = cue.more > 0 ? `↓ ${cue.more} more later train${cue.more === 1 ? '' : 's'} below · scroll down` : '↓ Later train loaded';
+      return `${c}<button type="button" class="page-cue down" data-scroll-key="${esc(cue.edgeKey)}">${msg}</button>`;
+    }
+    return c;
+  }).join('');
   $('#main').innerHTML = `<div class="results ${fresh ? 'fresh' : ''}">
     <div class="mine">${ticketPick()}${mine.ticket === 'any' ? '' : `<p class="fine">${ticketSay()}</p>`}</div>
     ${S.found.length > 1 ? `<fieldset class="seg small"><legend class="hide">Sort by</legend>${[['time', 'By time'], ['safe', 'Safest first'], ['fast', 'Fastest first']].map(([v, t]) => `<label><input type="radio" name="sort" value="${v}" ${S.sort === v ? 'checked' : ''}><span>${t}</span></label>`).join('')}</fieldset>` : ''}
     ${S.error ? `<p class="note" role="alert">${esc(S.error)} <button class="link" data-act="again">Try again</button></p>` : ''}
     ${S.previous && S.found.length && S.sort === 'time' ? '<button class="btn quiet more" data-act="previous">Earlier trains</button>' : ''}
-    ${list.map((t, i) => card(t, i, [odds(t).rank === best && 'Safest', length(t) === fast && 'Fastest'].filter(Boolean))).join('')}
+    ${itemsHtml}
     ${S.loading && !S.found.length ? '<div class="ghost"></div><div class="ghost"></div><div class="ghost"></div>' : ''}
     ${!S.loading && !S.error && !S.found.length ? `<p class="note">${mine.ticket === 'any' ? 'No trains found for this time. Try another time.' : `No trains found that a ${TICKETS[mine.ticket]} covers. <button class="link" data-act="anyticket">Show all trains</button>`}</p>${S.next ? '<button class="btn quiet more" data-act="next">Look later</button>' : ''}` : ''}
     ${S.next && S.found.length && S.sort === 'time' ? '<button class="btn quiet more" data-act="next">Later trains</button>' : ''}</div>`;
-  $$('[name=sort]').forEach(r => r.onchange = () => { S.sort = r.value; const paint = () => drawResults(); document.startViewTransition && !still.matches ? document.startViewTransition(paint) : paint(); });
+  $$('[name=sort]').forEach(r => r.onchange = () => { S.sort = r.value; S.cue = null; S.freshKeys = null; const paint = () => drawResults(); document.startViewTransition && !still.matches ? document.startViewTransition(paint) : paint(); });
 }
 function card(t, i, tags) {
-  const a = t.legs[0], b = t.legs.at(-1), o = odds(t), n = t.legs.length - 1, k = 'c' + keyOf(t.legs).replace(/[^a-z0-9]/gi, '').slice(-60);
+  const a = t.legs[0], b = t.legs.at(-1), o = odds(t), n = t.legs.length - 1, tk = keyOf(t.legs), k = 'c' + tk.replace(/[^a-z0-9]/gi, '').slice(-60);
   const crowd = t.legs.reduce((s, l) => Math.max(s, l.week?.busy ?? 0), 0), shaky = Math.max(...t.legs.map(l => l.cancelRisk ?? 0)) >= .15;
-  return `<a class="card trip" href="#/trip/${pack(t.legs.map(slim))}" data-found="${S.found.indexOf(t)}" style="--n:${i};view-transition-name:${k}">
+  return `<a class="card trip ${S.freshKeys?.has(tk) ? 'just-added' : ''}" href="#/trip/${pack(t.legs.map(slim))}" data-found="${S.found.indexOf(t)}" data-trip-key="${esc(tk)}" style="--n:${i};view-transition-name:${k}">
     <div class="top"><div class="times">${clock(a.from, 'big')}<i></i>${clock(b.to, 'big')}</div>${verdict(o)}</div>
     ${strip(t)}
     <div class="sub"><span>${mins(a.from.sched, Date.now()) > 0 && mins(a.from.sched, Date.now()) < 90 ? `in ${left(a.from.real)} min` : day(a.from.sched)}, ${span(length(t))}, ${n ? `${n} change${n > 1 ? 's' : ''}` : 'direct'}${plat(a.from) ? ` <span class="plat-inline ${a.from.track || a.from.usual?.plan ? '' : 'usual'}">${a.from.track || a.from.usual?.plan ? '' : 'usually '}Pl. ${esc(plat(a.from))}</span>` : ''}</span><span class="${o.tone}t">${esc(o.say)}</span></div>
@@ -1656,9 +1699,10 @@ document.addEventListener('click', e => {
   else if (b = q('[data-del-place]')) { const p = places.find(x => x.id === b.dataset.delPlace); if (p) togglePlace(p); }
   else if (b = q('[data-preset]')) { const i = $('#label-in'); if (i) { i.value = b.dataset.preset; i.focus(); } }
   else if (q('#showmap')) { if (S.cur?.extra.route) showMap(); }
+  else if (b = q('[data-scroll-key]')) { const el = $(`[data-trip-key="${CSS.escape(b.dataset.scrollKey)}"]`); if (el) el.scrollIntoView({behavior: still.matches ? 'auto' : 'smooth', block: 'center'}); }
   else if (q('[data-found]')) S.scroll = scrollY;
 });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', {scope: '/'}).catch(() => {});
 pruneOffline();
 route();
 if (sync.key) (sync.dirty ? pushSync() : pullSync());

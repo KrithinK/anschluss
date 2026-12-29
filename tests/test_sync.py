@@ -127,13 +127,14 @@ def test_sync_endpoints_and_pwa_assets(tmp_path, monkeypatch):
         assert d.status_code == 200 and d.json() == {"deleted": True}
         assert c.get("/api/sync", headers={"X-Sync-Key": key}).status_code == 404
 
-        # PWA manifest and PNG icons
+        # PWA manifest and PNG icons (raster-only for Android WebAPK compatibility)
         m = c.get("/manifest.webmanifest")
         assert m.status_code == 200
         manifest = json.loads(m.text)
         srcs = {i["src"] for i in manifest["icons"]}
-        assert {"icon-192.png", "icon-512.png", "icon.svg"} <= srcs
-        for path in ("/icon-192.png", "/icon-512.png", "/apple-touch-icon.png"):
+        assert {"/icon-192.png", "/icon-512.png", "/icon-maskable-192.png", "/icon-maskable-512.png"} <= srcs
+        assert all(i.get("type") == "image/png" and i.get("sizes") != "any" for i in manifest["icons"])
+        for path in ("/icon-192.png", "/icon-512.png", "/icon-maskable-192.png", "/icon-maskable-512.png", "/apple-touch-icon.png"):
             img = c.get(path)
             assert img.status_code == 200 and img.content[:8] == b"\x89PNG\r\n\x1a\n"
     finally:

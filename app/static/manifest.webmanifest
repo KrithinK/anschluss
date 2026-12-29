@@ -1,1 +1,24 @@
-{"id":"/","name":"Anschluss","short_name":"Anschluss","description":"Connection odds and live tracking for German trains","start_url":"/","scope":"/","display":"standalone","background_color":"#EC0016","theme_color":"#EC0016","icons":[{"src":"icon-192.png","sizes":"192x192","type":"image/png","purpose":"any"},{"src":"icon-192.png","sizes":"192x192","type":"image/png","purpose":"maskable"},{"src":"icon-512.png","sizes":"512x512","type":"image/png","purpose":"any"},{"src":"icon-512.png","sizes":"512x512","type":"image/png","purpose":"maskable"},{"src":"icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}],"shortcuts":[{"name":"My trips","url":"/#/trips"},{"name":"Settings","url":"/#/settings"}]}
+{
+  "id": "/",
+  "name": "Anschluss",
+  "short_name": "Anschluss",
+  "description": "Connection odds and live tracking for German trains",
+  "lang": "en",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#EC0016",
+  "theme_color": "#EC0016",
+  "prefer_related_applications": false,
+  "icons": [
+    {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable"},
+    {"src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ],
+  "shortcuts": [
+    {"name": "My trips", "short_name": "Trips", "url": "/#/trips", "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"}]},
+    {"name": "Settings", "short_name": "Settings", "url": "/#/settings", "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"}]}
+  ]
+}
