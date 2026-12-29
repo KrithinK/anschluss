@@ -35,6 +35,8 @@ DB_CLIENT_ID=...
 DB_API_KEY=...
 ```
 
+Live platforms, expected crowding (1st and 2nd class) and live times also come from bahn.de's own web API. That source needs no key and is on by default. It is unofficial and can block automated requests; set `BAHN_DE=0` to switch it off, and the app falls back to Transitous and the other sources when it does not answer.
+
 Tests: `uv run pytest`
 
 ## Put it on a server
@@ -69,18 +71,22 @@ The first start unpacks the bundled tables into `data/cache/` (about 450 MB) and
 - How good the mobile signal is likely to be along the route, on a map and over time, for your own network (Telekom, Vodafone, O2, 1&1) or all together
 - A ticket filter: any ticket, DB ticket, or Deutschland-Ticket (regional trains plus the IC and ICE sections open to it)
 - Notices about very busy trains and missing coaches in the last week
+- Expected crowding in 1st and 2nd class from bahn.de, and a side-by-side comparison of platforms and crowding from Transitous, DB Timetables and bahn.de
 
 ## How it works
 
 - `app/transit.py` gets trips and live times from Transitous. Friends following the same train share one request.
-- `app/predictor.py` turns the two models into probabilities:
-  - before the trip: from past delays of that train, line and station
-  - during the trip: from the current delay as well
+- `app/predictor.py` turns three models into probabilities:
+  - before the trip: from past delays of that train, line and station, the weather forecast, public holidays and school holidays
+  - during the trip: from past delays and the current delay
+  - the chance of a cancellation: from past cancellations and the weather forecast
+- `app/weather.py` gets the forecast from [Bright Sky](https://brightsky.dev) (no key). Only rounded coordinates of stations are sent. Without an answer the odds are made without weather; `WEATHER=0` switches it off.
 - `app/store.py` unpacks the delay tables and map grids to disk once, so the server needs little memory
 - `app/names.py` finds stations, `/api/places` finds addresses (through Transitous)
 - `app/history.py` answers "how was this train last week" and "which platform does it usually have" from `data/recent/`.
   In a test on 830,000 stops, the platforms of the days before matched the next day's plan 99% of the time.
 - `app/boards.py` reads DB's Timetables API, if there is a key
+- `app/bahnde.py` reads bahn.de's own journey API for live times, platforms, notices and occupancy. It needs no key, caches answers for about a minute and pauses when bahn.de declines requests. When Transitous' live feed lags, these times and delays win in the live view.
 - `app/food.py` finds bakeries, takeaways, cafés and shops near a stop in OpenStreetMap and reads their opening hours. The walk there and back comes from Transitous.
 - `app/boarding.py` compares the walk to the next train with the platform outline from OpenStreetMap.
   Maps of 140 busy stations are bundled; others are looked up once, which can take a minute.
@@ -91,11 +97,16 @@ The first start unpacks the bundled tables into `data/cache/` (about 450 MB) and
 
 ## Retrain
 
-1. Put piebro's monthly files into `data/stops/` (`monthly_processed_data`) and `data/change/` (`monthly_processed_data_change`).
-2. `uv run python -m ml.prepare` drops delays that were never confirmed after the event, a big problem in that dataset from mid-2026.
-   It also reads station coordinates from `data/raw/stations_source.parquet`, one of piebro's hourly raw files.
-3. `uv run python -m ml.train tables`, then `trip` and `live`. Adjust `SPLIT` in `ml/train.py` for a new month.
-4. `uv run python -m ml.evaluate` checks the odds on the last week, which training never sees.
+Needs about 80 GB of disk space for all years. `ANSCHLUSS_DATA` moves the data folder somewhere else.
+
+1. Download the yearly archives of Bahn-Vorhersage (2021 to 2025, one `.tar` each), then `uv run python -m ml.clean <files>`
+2. `uv run python -m ml.piebro 2026-01 2026-11` downloads and converts the newer months. Delays that were never confirmed after the event are dropped.
+3. `uv run python -m ml.outside` gets the measured weather and the holidays
+4. `uv run python -m ml.dataset` builds the training rows. Strikes and days on which the collector was down are left out.
+5. `uv run python -m ml.final train` writes the models into `data/bv/models/`. `week` and `test` compare them with the ones in `models/` on a last week that training never sees. Adjust the dates at the top of the file.
+6. If they are better, copy them into `models/` and run `uv run python -m ml.final tables` for the delay history
+
+`ml/compare.py` holds the tests of which inputs help. On Windows, `lightgbm` may need `sklearn` imported first: `uv run pytest -p sklearn`.
 
 ## Refresh the bundled maps
 
@@ -105,11 +116,13 @@ The first start unpacks the bundled tables into `data/cache/` (about 450 MB) and
 
 ## Known limits
 
-- Trained on one month (Nov 2026), so no holiday, season or new-timetable effects.
-- Cancellations are shown once announced, but not predicted.
+- Trained on September 2021 to November 2026. The delay history in `models/` ends on 30 November 2026, so trains that are new in the December timetable are rough guesses until it is refreshed.
+- On the last week of November 2026 the new models beat those trained on one month only slightly (1.7% lower loss before the trip, 2.4% during it). Weather made no difference in that calm week; in earlier tests it mainly helped with cancellations on stormy or snowy days.
+- The chance of a cancellation is rough: it mostly reflects how often that train and line were cancelled lately, and strikes are not foreseen.
 - Boarding advice assumes a typical train length and that the train stops mid-platform.
 - Incoming trains are inferred from the platform and time, not from an official link.
-- Crowding is only what DB announced: for past runs, and with a key for today. The seat occupancy in DB's own apps is not open data.
+- Crowding combines DB's notices in the last week, notice codes from the Timetables API (with a key), and bahn.de's expected occupancy levels. The bahn.de endpoint is unofficial and can block automated requests; without it the last week and notice codes remain.
+- The platform shown prefers bahn.de when it answers, then the Timetables API, then the usual platform from the last week. Other sources stay visible in “Compare sources”.
 - The signal rating is an estimate. Nobody publishes measurements taken inside trains, and some tunnels do have aerials.
 - A usual platform is a guess from the last days. It does not know today's changes.
 - Buses, trams and the U-Bahn have no delay history here and count as on time.
@@ -119,7 +132,9 @@ The first start unpacks the bundled tables into `data/cache/` (about 450 MB) and
 ## Data
 
 Past delays: Deutsche Bahn, CC BY 4.0, via [piebro/deutsche-bahn-data](https://github.com/piebro/deutsche-bahn-data).
+Weather: Deutscher Wetterdienst, forecasts via [Bright Sky](https://brightsky.dev). Holidays: [OpenHolidays](https://www.openholidaysapi.org).
 Trips and live data: [Transitous sources](https://transitous.org/sources/), OpenStreetMap contributors.
+Live platforms, notices, live times and expected occupancy: Deutsche Bahn, via bahn.de's own web API (unofficial, no key).
 Platform maps and tunnels (`models/platforms.json.gz`, `models/tunnels.npz`): © OpenStreetMap contributors, [ODbL](https://opendatacommons.org/licenses/odbl/).
 Mobile coverage (`models/coverage.npz`): © Bundesnetzagentur, as of June 2026; grid © GeoBasis-DE / BKG (2025).
 Phone measurements: Bundesnetzagentur, [Breitbandmessung](https://www.breitbandmessung.de/datenportal/downloads). Not included here, because its terms do not clearly allow passing them on; `ml/signal.py` fetches them for your own use.

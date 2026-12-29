@@ -16,6 +16,7 @@ def test_big_grids_stay_on_disk_and_are_rebuilt_when_the_file_changes(tmp_path, 
         got = store.grids(file)
         assert isinstance(got["big"], np.memmap) and (got["big"] == big).all() and int(got["e0"]) == seed
         assert len(list((tmp_path / "cache").iterdir())) == 1  # the old one is gone
+        del got  # Windows cannot delete a file that is still open
 
 
 def test_delay_tables_match_the_bundled_files():
@@ -30,7 +31,7 @@ def test_delay_tables_match_the_bundled_files():
 
 def test_many_requests_at_once_get_their_own_answers():
     P = Predictor()
-    rows = P.db.execute("select line, eva, is_dep, m, l, n from hist_line limit 300").fetchall()
+    rows = P.db.execute("select line, eva, is_dep, m, l, n, c from hist_line limit 300").fetchall()
 
     def ask(k):
         some = [rows[(i * 7 + k * 13) % len(rows)] for i in range(1500)]

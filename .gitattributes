@@ -1,0 +1,2 @@
+# LightGBM reads its model files by byte position, so Windows must not change the line endings
+models/*.txt -text

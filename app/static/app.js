@@ -1,4 +1,4 @@
-import {left, between, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, verdict, versus, arrival, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalNow, signalText, retime, levels, NETS, WHY, plat} from './parts.js?v=2';
+import {left, between, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, verdict, versus, arrival, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalNow, signalText, retime, levels, NETS, WHY, plat, foot, walks} from './parts.js?v=2';
 import {drawMap, recolour, moveTrain, probeAt, closeMap, hasMap} from './map.js?v=2';
 
 const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -8,8 +8,130 @@ const store = {
   set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} },
   del: k => { try { localStorage.removeItem(k) } catch {} },
 };
+
+/* IndexedDB offline cache for followed trip extras (platform, boarding, mobile signal/route, backup trains — never food). Flushed 24h after arrival. */
+const DAY_MS = 864e5;
+let offDbPromise = null;
+function offDb() {
+  if (!('indexedDB' in window)) return Promise.resolve(null);
+  return offDbPromise ??= new Promise(ok => {
+    try {
+      const req = indexedDB.open('anschluss-offline', 1);
+      req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('trips')) req.result.createObjectStore('trips', {keyPath: 'id'}); };
+      req.onsuccess = () => ok(req.result);
+      req.onerror = () => ok(null);
+    } catch { ok(null); }
+  });
+}
+const tripExpiry = legs => (legs?.length ? ms(legs.at(-1).to.sched) : Date.now()) + DAY_MS;
+async function offGet(id) {
+  const db = await offDb(); if (!db || !id) return null;
+  return new Promise(ok => {
+    try {
+      const req = db.transaction('trips', 'readonly').objectStore('trips').get(id);
+      req.onsuccess = () => {
+        const v = req.result;
+        if (!v || (v.expiresAt && v.expiresAt < Date.now())) { if (v) offDel(id); ok(null); }
+        else ok(v);
+      };
+      req.onerror = () => ok(null);
+    } catch { ok(null); }
+  });
+}
+async function offSave(id, legs, patch) {
+  const db = await offDb(); if (!db || !id || !legs?.length) return;
+  const expiresAt = tripExpiry(legs);
+  if (expiresAt < Date.now()) return offDel(id);
+  const prev = (await offGet(id)) || {};
+  const next = {id, expiresAt, savedAt: Date.now(),
+    platform: patch.platform ?? prev.platform ?? null,
+    boarding: patch.boarding ?? prev.boarding ?? null,
+    route: patch.route ?? prev.route ?? null,
+    routeNetwork: patch.route ? (patch.routeNetwork ?? mine.network ?? null) : (prev.routeNetwork ?? null),
+    also: patch.also ?? prev.also ?? null};
+  return new Promise(ok => {
+    try {
+      const tx = db.transaction('trips', 'readwrite');
+      tx.objectStore('trips').put(next);
+      tx.oncomplete = () => ok(true);
+      tx.onerror = () => ok(false);
+    } catch { ok(false); }
+  });
+}
+async function offDel(id) {
+  const db = await offDb(); if (!db || !id) return;
+  return new Promise(ok => {
+    try {
+      const tx = db.transaction('trips', 'readwrite');
+      tx.objectStore('trips').delete(id);
+      tx.oncomplete = () => ok(true);
+      tx.onerror = () => ok(false);
+    } catch { ok(false); }
+  });
+}
+async function pruneOffline() {
+  const now = Date.now(), alive = new Map();
+  for (const t of trips) {
+    const exp = tripExpiry(t.legs);
+    if (exp >= now) alive.set(t.id, exp);
+    else store.del('snap:' + t.id);
+  }
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k?.startsWith('snap:') && !alive.has(k.slice(5))) localStorage.removeItem(k);
+    }
+  } catch {}
+  const db = await offDb(); if (!db) return;
+  try {
+    const all = await new Promise(ok => {
+      const req = db.transaction('trips', 'readonly').objectStore('trips').getAll();
+      req.onsuccess = () => ok(req.result || []);
+      req.onerror = () => ok([]);
+    });
+    const stale = all.filter(x => !alive.has(x.id) || (x.expiresAt && x.expiresAt < now));
+    if (stale.length) {
+      const tx = db.transaction('trips', 'readwrite'), os = tx.objectStore('trips');
+      for (const x of stale) os.delete(x.id);
+    }
+  } catch {}
+}
+const saveSnap = (id, d) => { if (id && d) store.set('snap:' + id, {...d, _savedAt: Date.now()}); };
 let trips = store.get('trips', []);
-const S = {view: '', found: [], query: null, sort: 'time', next: null, previous: null, cur: null, timer: 0};
+let places = store.get('places', []);
+let routes = store.get('routes', []);
+let removed = store.get('removed', {});
+let sync = store.get('sync', {key: null, rev: 0, at: 0, dirty: false});
+let syncErr = '', syncBusy = false, syncTimer = 0, installPrompt = null, persistDone = false, persistOk = false;
+const S = {view: '', found: [], query: null, ends: null, sort: 'time', next: null, previous: null, cur: null, timer: 0};
+
+navigator.storage?.persisted?.().then(v => { persistOk = v; }).catch(() => {});
+addEventListener('beforeinstallprompt', e => {
+  e.preventDefault(); installPrompt = e;
+  if (S.view === 'settings') drawSettings();
+  else if (S.view === 'home') drawHomeMain();
+  if (sheet.open && sheet.sync) drawSyncSheet();
+});
+addEventListener('appinstalled', () => {
+  installPrompt = null; toast('Anschluss installed');
+  if (S.view === 'settings') drawSettings();
+  else if (S.view === 'home') drawHomeMain();
+  if (sheet.open && sheet.sync) drawSyncSheet();
+});
+const isStandalone = () => matchMedia('(display-mode:standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+function pwaBlock() {
+  if (isStandalone()) return '<p class="fine">Installed as an app on this device.</p>';
+  if (installPrompt) return `<button type="button" class="btn main" data-act="install">${icon('download')}Install Anschluss app</button>`;
+  if (!isSecureContext) return `<div class="pwa-box"><b>Install requires HTTPS</b><p>Chrome only allows installing a PWA on an <code>https://</code> address. You are currently on <code>${esc(location.origin)}</code>. Open Anschluss over HTTPS (e.g. Tailscale HTTPS or Caddy) to install it as an app.</p></div>`;
+  if (isIOS()) return '<div class="pwa-box"><b>Install on iPhone / iPad</b><p>Tap Safari’s Share button → <b>Add to Home Screen</b> so the app stays installed and iOS keeps offline data longer than 7 days.</p></div>';
+  return '<div class="pwa-box"><b>Install as an app</b><p>In Chrome, tap the menu (<b>⋮</b>) → <b>Add to Home screen</b> → <b>Install</b> (or use the install icon in the address bar).</p></div>';
+}
+async function ensurePersist() {
+  if (persistDone || !navigator.storage?.persist) return;
+  persistDone = true;
+  try { persistOk = await navigator.storage.persist(); } catch {}
+}
 
 async function api(url, body, signal) {
   let r;
@@ -20,35 +142,264 @@ async function api(url, body, signal) {
   return d;
 }
 
-/* Two choices that stay with you: your ticket and your mobile network */
-const TICKETS = {any: 'Any ticket', db: 'DB ticket', d: 'Deutschland-Ticket'};
+/* Choices that stay with you: ticket, mobile network and default sort */
+const TICKETS = {any: 'Any ticket', d: 'Deutschland-Ticket'};
+const SORTS = {time: 'By time', safe: 'Safest first', fast: 'Fastest first'};
+const THEMES = {'': 'Auto', light: 'Light', dark: 'Dark'};
 const saved = (key, all, none) => { const v = store.get(key, none); return Object.hasOwn(all, v ?? '') ? v : none; };
-const mine = {ticket: saved('ticket', TICKETS, 'any'), network: saved('network', NETS, null)};
+const mine = {ticket: saved('ticket', TICKETS, 'any'), network: saved('network', NETS, null), sort: saved('sort', SORTS, 'time')};
 const choice = (kind, name, title, all, now) => `<fieldset class="seg fit"><legend class="hide">${title}</legend>${Object.entries(all).map(([v, t]) => `<label><input type="radio" name="${name}" data-${kind} value="${v}" ${now === v ? 'checked' : ''}><span>${esc(t)}</span></label>`).join('')}</fieldset>`;
 const ticketPick = () => choice('ticket', 'ticket', 'My ticket', TICKETS, mine.ticket);
 const networkPick = key => choice('network', 'network' + key, 'My mobile network', {'': 'All', ...NETS}, mine.network ?? '');
-const ticketSay = () => ({db: 'Leaves out FlixTrain and other companies with their own tickets.', d: 'Regional trains, plus the few IC and ICE sections open to it.'})[mine.ticket] ?? '';
+const ticketSay = () => ({d: 'Regional trains, plus the few IC and ICE sections open to it.'})[mine.ticket] ?? '';
+let metaInfo = null, nearbyStations = null, nearbyState = '';
+const HUBS = [
+  {id: '8011160', name: 'Berlin Hauptbahnhof'}, {id: '8000261', name: 'München Hbf'},
+  {id: '8000105', name: 'Frankfurt (Main) Hbf'}, {id: '8002549', name: 'Hamburg Hbf'},
+  {id: '8000207', name: 'Köln Hbf'}, {id: '8000096', name: 'Stuttgart Hbf'},
+];
+const POPULAR_ROUTES = [
+  {from: HUBS[0], to: HUBS[1]}, {from: HUBS[4], to: HUBS[2]}, {from: HUBS[3], to: HUBS[0]},
+];
+api('/api/meta').then(d => { metaInfo = d; if (S.view === 'home') drawHomeMain(); else if (S.view === 'settings') drawSettings(); }).catch(() => {});
+
+/* ---------- starring and cross-device sync ---------- */
+const SYNC_KEY_RE = /^[A-Za-z0-9_-]{16,80}$/;
+const routeKey = r => `${r.from.id}>${r.to.id}`;
+const cleanPlace = p => ({id: String(p.id), name: String(p.name), ...(p.kind ? {kind: String(p.kind)} : {}), ...(p.label ? {label: String(p.label).slice(0, 40)} : {}), addedAt: +p.addedAt || 0});
+const cleanRoute = r => ({from: cleanPlace(r.from), to: cleanPlace(r.to), ...(r.label ? {label: String(r.label).slice(0, 60)} : {}), addedAt: +r.addedAt || 0});
+const hasPlace = id => places.some(p => p.id === id);
+const hasRoute = (a, b) => Boolean(a && b && routes.some(r => r.from.id === a.id && r.to.id === b.id));
+const pruneRemoved = m => {
+  const cut = Date.now() - 30 * 864e5;
+  return Object.fromEntries(Object.entries(m || {}).filter(([, t]) => Number.isFinite(+t) && +t > cut).sort((a, b) => b[1] - a[1]).slice(0, 200).map(([k, t]) => [k, Math.floor(+t)]));
+};
+const snapshot = () => ({
+  trips: trips.slice(0, 100).map(t => ({id: String(t.id), legs: t.legs.map(slim), updatedAt: +t.updatedAt || 0})),
+  places: places.slice(0, 60).map(cleanPlace),
+  routes: routes.slice(0, 40).map(cleanRoute),
+  recent: store.get('recent', []).slice(0, 5).map(cleanRoute),
+  prefs: {ticket: Object.hasOwn(TICKETS, mine.ticket) ? mine.ticket : 'any', network: Object.hasOwn(NETS, mine.network ?? '') ? mine.network : null, theme: ['light', 'dark'].includes(store.get('theme', null)) ? store.get('theme', null) : null, sort: Object.hasOwn(SORTS, mine.sort) ? mine.sort : 'time', updatedAt: +store.get('prefsAt', 0) || 0},
+  removed: pruneRemoved(removed),
+});
+function mergeData(a, b) {
+  const rem = pruneRemoved({...a.removed});
+  for (const [k, t] of Object.entries(b.removed || {})) rem[k] = Math.max(rem[k] || 0, +t || 0);
+  const dead = (k, ts) => (rem[k] || 0) >= (ts || 0) && (rem[k] || 0) > 0;
+  const tMap = new Map(), seenLegs = new Set();
+  for (const t of [...(a.trips || []), ...(b.trips || [])]) {
+    if (!t?.id || !t?.legs?.length) continue;
+    const prev = tMap.get(t.id);
+    if (!prev || (+t.updatedAt || 0) >= (+prev.updatedAt || 0)) tMap.set(t.id, {id: String(t.id), legs: t.legs.map(slim), updatedAt: +t.updatedAt || 0});
+  }
+  const mergedTrips = [...tMap.values()].filter(t => !dead('trip:' + t.id, t.updatedAt)).sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0)).filter(t => {
+    const k = keyOf(t.legs); if (seenLegs.has(k)) return false; seenLegs.add(k); return true;
+  }).slice(0, 100);
+  const pMap = new Map();
+  for (const p of [...(a.places || []), ...(b.places || [])]) {
+    if (!p?.id || !p?.name) continue;
+    const prev = pMap.get(p.id), cp = cleanPlace(p);
+    if (!prev || cp.addedAt > prev.addedAt) pMap.set(cp.id, cp);
+    else if (cp.addedAt === prev.addedAt && cp.label && !prev.label) pMap.set(cp.id, {...prev, label: cp.label});
+  }
+  const mergedPlaces = [...pMap.values()].filter(p => !dead('place:' + p.id, p.addedAt)).sort((x, y) => (y.addedAt || 0) - (x.addedAt || 0)).slice(0, 60);
+  const rMap = new Map();
+  for (const r of [...(a.routes || []), ...(b.routes || [])]) {
+    if (!r?.from?.id || !r?.to?.id) continue;
+    const cr = cleanRoute(r), k = routeKey(cr), prev = rMap.get(k);
+    if (!prev || cr.addedAt >= prev.addedAt) rMap.set(k, cr);
+  }
+  const mergedRoutes = [...rMap.values()].filter(r => !dead('route:' + routeKey(r), r.addedAt)).sort((x, y) => (y.addedAt || 0) - (x.addedAt || 0)).slice(0, 40);
+  const recMap = new Map();
+  for (const r of [...(a.recent || []), ...(b.recent || [])]) {
+    if (!r?.from?.id || !r?.to?.id) continue;
+    const cr = cleanRoute(r), k = routeKey(cr), prev = recMap.get(k);
+    if (!prev || cr.addedAt >= prev.addedAt) recMap.set(k, cr);
+  }
+  const mergedRecent = [...recMap.values()].sort((x, y) => (y.addedAt || 0) - (x.addedAt || 0)).slice(0, 5);
+  const pa = a.prefs || {}, pb = b.prefs || {};
+  const prefs = (+pb.updatedAt || 0) >= (+pa.updatedAt || 0) ? pb : pa;
+  return {trips: mergedTrips, places: mergedPlaces, routes: mergedRoutes, recent: mergedRecent, prefs: {ticket: Object.hasOwn(TICKETS, prefs.ticket) ? prefs.ticket : 'any', network: Object.hasOwn(NETS, prefs.network ?? '') ? prefs.network : null, theme: ['light', 'dark'].includes(prefs.theme) ? prefs.theme : null, sort: Object.hasOwn(SORTS, prefs.sort) ? prefs.sort : 'time', updatedAt: +prefs.updatedAt || 0}, removed: pruneRemoved(rem)};
+}
+function applyData(d, redraw = true) {
+  trips = (d.trips || []).map(t => ({id: String(t.id), legs: t.legs.map(slim), updatedAt: +t.updatedAt || 0}));
+  places = (d.places || []).map(cleanPlace);
+  routes = (d.routes || []).map(cleanRoute);
+  removed = pruneRemoved(d.removed || {});
+  store.set('trips', trips); store.set('places', places); store.set('routes', routes); store.set('removed', removed);
+  if (d.recent) store.set('recent', d.recent.slice(0, 5).map(cleanRoute));
+  if (d.prefs) {
+    mine.ticket = Object.hasOwn(TICKETS, d.prefs.ticket) ? d.prefs.ticket : 'any';
+    mine.network = Object.hasOwn(NETS, d.prefs.network ?? '') ? d.prefs.network : null;
+    mine.sort = Object.hasOwn(SORTS, d.prefs.sort) ? d.prefs.sort : 'time';
+    store.set('ticket', mine.ticket); store.set('network', mine.network); store.set('sort', mine.sort); store.set('prefsAt', +d.prefs.updatedAt || 0);
+    if (d.prefs.theme === 'light' || d.prefs.theme === 'dark') { document.documentElement.dataset.theme = d.prefs.theme; store.set('theme', d.prefs.theme); }
+    else { delete document.documentElement.dataset.theme; store.del('theme'); }
+  }
+  if (S.cur) { const kept = trips.find(t => keyOf(t.legs) === keyOf(S.cur.legs)); S.cur.id = kept?.id ?? null; }
+  badge(); drawNowBar();
+  if (!redraw) return;
+  if (S.view === 'home') {
+    const r = $(`[data-ticket][value="${mine.ticket}"]`);
+    if (r) { r.checked = true; const h = $('[data-hint]'); if (h) h.textContent = ticketSay(); }
+    refreshFormFields(); drawHomeMain();
+  }
+  else if (S.view === 'trips') drawTrips();
+  else if (S.view === 'settings') drawSettings();
+  else if (S.view === 'results') drawResults();
+  else if (S.view === 'trip' && S.cur?.data) drawTrip();
+}
+function saveSyncMeta() { store.set('sync', sync); if (S.view === 'trips') updateSyncHead(); if (S.view === 'settings') drawSettings(); if (S.view === 'home') drawHomeMain(); if (sheet.open && sheet.sync) drawSyncSheet(); }
+function markDirty(prefsChanged = false) {
+  store.set('trips', trips); store.set('places', places); store.set('routes', routes); store.set('removed', pruneRemoved(removed));
+  if (prefsChanged) store.set('prefsAt', Date.now());
+  ensurePersist();
+  if (!sync.key) return;
+  sync.dirty = true; saveSyncMeta();
+  clearTimeout(syncTimer); syncTimer = setTimeout(() => pushSync(), 600);
+}
+async function syncApi(method, body, key = sync.key) {
+  const headers = {};
+  if (key) headers['X-Sync-Key'] = key;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  let r;
+  try { r = await fetch('/api/sync', {method, headers, ...(body !== undefined && {body: JSON.stringify(body)})}); }
+  catch { return {ok: false, status: 0, data: {detail: 'Offline — will sync when back online.'}}; }
+  const data = await r.json().catch(() => ({}));
+  return {ok: r.ok, status: r.status, data};
+}
+async function pushSync(quiet = true) {
+  if (!sync.key || syncBusy) return false;
+  syncBusy = true; syncErr = ''; saveSyncMeta();
+  try {
+    let r = await syncApi('PUT', {rev: Math.max(1, sync.rev || 1), data: snapshot()});
+    if (r.status === 409 && r.data?.data) {
+      const merged = mergeData(snapshot(), r.data.data);
+      applyData(merged);
+      sync.rev = r.data.rev;
+      r = await syncApi('PUT', {rev: sync.rev, data: merged});
+    }
+    if (r.ok) {
+      sync = {key: sync.key, rev: r.data.rev, at: Date.now(), dirty: false}; syncErr = '';
+      saveSyncMeta(); return true;
+    }
+    syncErr = r.status === 404 ? 'Sync key was deleted on another device.' : r.data?.detail || 'Could not sync right now.';
+    if (!quiet) toast(syncErr);
+    saveSyncMeta(); return false;
+  } finally { syncBusy = false; saveSyncMeta(); }
+}
+async function pullSync(quiet = true) {
+  if (!sync.key || syncBusy) return false;
+  if (sync.dirty) return pushSync(quiet);
+  syncBusy = true; syncErr = ''; saveSyncMeta();
+  try {
+    const r = await syncApi('GET');
+    if (r.ok) {
+      const changed = r.data.rev !== sync.rev;
+      sync = {key: sync.key, rev: r.data.rev, at: Date.now(), dirty: false}; syncErr = '';
+      if (changed) applyData(r.data.data);
+      saveSyncMeta(); return true;
+    }
+    syncErr = r.status === 404 ? 'Sync key was deleted on another device.' : r.data?.detail || 'Could not reach server.';
+    if (!quiet) toast(syncErr);
+    saveSyncMeta(); return false;
+  } finally { syncBusy = false; saveSyncMeta(); }
+}
+function parseSyncKey(raw) {
+  const s = String(raw || '').trim();
+  const m = s.match(/#\/sync\/([A-Za-z0-9_-]{16,80})/);
+  const k = m ? m[1] : s;
+  return SYNC_KEY_RE.test(k) ? k : null;
+}
+function syncLink(key = sync.key) { return `${location.origin}${location.pathname}#/sync/${key}`; }
+function syncStatusLine() {
+  if (!sync.key) return 'Saved on this device only';
+  if (syncErr) return syncErr;
+  if (syncBusy) return 'Syncing…';
+  if (sync.dirty) return 'Changes waiting to sync';
+  return sync.at ? `Synced across devices · ${fmt(sync.at)}` : 'Synced across devices';
+}
+function updateSyncHead() {
+  const sub = $('#sync-sub'), btn = $('.sync-btn');
+  if (sub) sub.textContent = syncStatusLine();
+  if (btn) { btn.classList.toggle('live', !!sync.key); $('span', btn).textContent = sync.key ? (syncBusy || sync.dirty ? 'Syncing…' : 'Synced') : 'Sync'; }
+}
+addEventListener('online', () => {
+  if (sync.key) (sync.dirty ? pushSync() : pullSync());
+  if (S.cur) { refresh(); details(); }
+  const live = activeTrip(); if (live) { activeFetchedAt = 0; refreshActiveTrip(live.trip); }
+  drawNowBar();
+});
+addEventListener('offline', () => {
+  if (S.view === 'trip' && S.cur?.data) drawTrip();
+  else if (S.view === 'home') drawHomeMain();
+  else if (S.view === 'trips') drawTrips();
+  drawNowBar();
+});
+
+function togglePlace(p) {
+  if (!p?.id || !p?.name) return;
+  const idx = places.findIndex(x => x.id === p.id);
+  if (idx >= 0) {
+    places.splice(idx, 1); removed['place:' + p.id] = Date.now(); markDirty();
+    toast(`Unstarred ${p.name}`);
+  } else {
+    places.unshift(cleanPlace({...p, addedAt: Date.now()}));
+    places = places.slice(0, 60); delete removed['place:' + p.id]; markDirty();
+    toast(`Starred ${p.name}`, 'Label', () => openPlaceEdit(p.id));
+  }
+  if (S.view === 'home') { refreshFormFields(); drawHomeMain(); } else if (S.view === 'trips') drawTrips();
+}
+function toggleRoute(a, b) {
+  if (!a?.id || !b?.id) return;
+  const k = `${a.id}>${b.id}`, idx = routes.findIndex(r => routeKey(r) === k);
+  if (idx >= 0) {
+    routes.splice(idx, 1); removed['route:' + k] = Date.now(); markDirty();
+    toast('Removed from starred routes');
+  } else {
+    routes.unshift(cleanRoute({from: a, to: b, addedAt: Date.now()}));
+    routes = routes.slice(0, 40); delete removed['route:' + k]; markDirty();
+    toast('Route starred');
+  }
+  if (S.view === 'home') drawHomeMain(); else if (S.view === 'trips') drawTrips(); else if (S.view === 'results') drawResults();
+}
+function usePlace(p) {
+  const target = !picked.from || picked.from.id === p.id ? 'from' : 'to';
+  picked[target] = cleanPlace(p);
+  if (picked.from && picked.to && picked.from.id === picked.to.id) delete picked[target === 'from' ? 'to' : 'from'];
+  refreshFormFields();
+  if (picked.from && picked.to) $('#find')?.focus();
+  toast(`${target === 'from' ? 'From' : 'To'}: ${p.label || p.name}`);
+}
 
 /* ---------- moving between screens ---------- */
-const slim = l => { const s = x => ({name: x.name, lat: x.lat, lon: x.lon, stopId: x.stopId, sched: x.sched}); return {tripId: l.tripId, name: l.name, short: l.short, rail: l.rail, walk: l.walk, after: l.after || 0, from: s(l.from), to: s(l.to)}; };
+const slim = l => { const s = x => ({name: x.name, lat: x.lat, lon: x.lon, stopId: x.stopId, sched: x.sched}); return {tripId: l.tripId, name: l.name, short: l.short, rail: l.rail, walk: l.walk, after: l.after || 0, walkM: l.walkM || 0, afterM: l.afterM || 0, from: s(l.from), to: s(l.to)}; };
 const pack = legs => { const s = x => [x.name, +x.lat.toFixed(5), +x.lon.toFixed(5), x.stopId, x.sched];
-  return btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(legs.map(l => [l.tripId, l.name, l.short, l.rail ? 1 : 0, l.walk, s(l.from), s(l.to), l.after || 0]))))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', ''); };
+  return btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(legs.map(l => [l.tripId, l.name, l.short, l.rail ? 1 : 0, l.walk, s(l.from), s(l.to), l.after || 0, l.walkM || 0, l.afterM || 0]))))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', ''); };
 const unpack = t => { const s = x => ({name: String(x[0]), lat: +x[1], lon: +x[2], stopId: x[3], sched: String(x[4])});
-  return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(t.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0)))).map(l => ({tripId: String(l[0]), name: String(l[1]), short: String(l[2]), rail: !!l[3], walk: +l[4], from: s(l[5]), to: s(l[6]), after: +l[7] || 0})); };
+  return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(t.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0)))).map(l => ({tripId: String(l[0]), name: String(l[1]), short: String(l[2]), rail: !!l[3], walk: +l[4], from: s(l[5]), to: s(l[6]), after: +l[7] || 0, walkM: +l[8] || 0, afterM: +l[9] || 0})); };
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
 const keyOf = legs => legs.map(l => l.short + l.from.sched).join('|');
 
 function route() {
   const [, view = '', arg = ''] = location.hash.split('/');
+  if (view === 'sync') {
+    const key = parseSyncKey(arg);
+    history.replaceState(null, '', '#/trips');
+    route();
+    if (key) openSyncConnect(key); else toast('That sync link is not valid.');
+    return;
+  }
   const paint = () => {
     const from = S.view;
     clearTimeout(S.timer);
     if (view !== 'trip') { S.cur = null; closeMap(); $('#mapbox').hidden = true; document.title = 'Anschluss'; }
-    S.view = {results: 'results', trips: 'trips', trip: 'trip'}[view] || 'home';
+    S.view = {results: 'results', trips: 'trips', trip: 'trip', settings: 'settings'}[view] || 'home';
     document.body.dataset.view = S.view;
-    $$('[data-nav]').forEach(a => a.toggleAttribute('aria-current', a.dataset.nav === (S.view === 'trips' ? 'trips' : S.view === 'home' ? 'home' : '')));
+    $$('[data-nav]').forEach(a => a.toggleAttribute('aria-current', a.dataset.nav === S.view));
     badge();
-    ({home: drawHome, results: drawResults, trips: drawTrips, trip: () => openTrip(arg)})[S.view]();
+    ({home: drawHome, results: drawResults, trips: drawTrips, settings: drawSettings, trip: () => openTrip(arg)})[S.view]();
+    drawNowBar();
     if (S.view === 'results' && from === 'trip') scrollTo(0, S.scroll || 0); else scrollTo(0, 0);
   };
   if (document.startViewTransition && !still.matches && S.view) document.startViewTransition(paint); else paint();
@@ -56,98 +407,243 @@ function route() {
 addEventListener('hashchange', route);
 const badge = () => { const n = trips.filter(t => ms(t.legs.at(-1).to.sched) > Date.now() - 36e5).length; $('#count').hidden = !n; $('#count').textContent = n; };
 
-/* ---------- theme ---------- */
-$('#theme').innerHTML = icon('theme');
-$('#theme').onclick = () => { const d = getComputedStyle(document.documentElement).colorScheme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = d; store.set('theme', d); if (hasMap()) showMap(); };
+/* ---------- nav settings & theme ---------- */
+$('#nav-settings').innerHTML = icon('settings');
+function setTheme(v) {
+  if (v === 'light' || v === 'dark') { document.documentElement.dataset.theme = v; store.set('theme', v); }
+  else { delete document.documentElement.dataset.theme; store.del('theme'); }
+  markDirty(true);
+  if (hasMap()) showMap();
+}
 
-/* ---------- search ---------- */
+/* ---------- search & full-page place picker modal ---------- */
 const picked = store.get('last', {});
 let whenMode = 'now', whenValue = '';
 const berlinNow = (add = 0) => new Date(Date.now() + add).toLocaleString('sv-SE', {timeZone: 'Europe/Berlin'}).slice(0, 16).replace(' ', 'T');
+const berlinClockText = () => new Intl.DateTimeFormat('de-DE', {hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Europe/Berlin'}).format(Date.now()) + ' · German rail time';
+const labelOf = p => p && (places.find(x => x.id === p.id)?.label || p.label || '');
+
+const fieldFace = id => {
+  const p = picked[id], lbl = labelOf(p);
+  return `<span class="flbl">${id === 'from' ? 'From' : 'To'}</span><span class="fval ${p ? '' : 'empty'}">${lbl ? `<em class="ftag">${esc(lbl)}</em>` : ''}<span>${p ? esc(p.name) : 'Station or address'}</span></span>`;
+};
+function refreshFormFields() {
+  for (const id of ['from', 'to']) { const b = $(`[data-pick-field="${id}"]`); if (b) b.innerHTML = fieldFace(id); }
+}
 
 const form = () => `<form id="form" autocomplete="off" class="ticket">
   <div class="route">
-    ${['from', 'to'].map(id => `<div class="field ${id}"><label for="${id}">${id === 'from' ? 'From' : 'To'}</label><input id="${id}" placeholder="Station or address" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="list-${id}" value="${esc(picked[id]?.name)}" enterkeyhint="${id === 'from' ? 'next' : 'search'}">
-      ${id === 'from' ? `<button type="button" class="icon" id="near" aria-label="Use the station nearest to me">${icon('pin')}</button>` : ''}<ul class="list" id="list-${id}" role="listbox" hidden></ul></div>`).join('')}
+    ${['from', 'to'].map(id => `<div class="field ${id}"><button type="button" class="field-btn" data-pick-field="${id}" aria-label="${id === 'from' ? 'Choose departure station or address' : 'Choose destination station or address'}">${fieldFace(id)}</button></div>`).join('')}
     <button type="button" id="swap" class="icon" aria-label="Swap the two stations">${icon('swap')}</button><i class="rail" aria-hidden="true"></i>
   </div>
   <fieldset class="seg"><legend class="hide">When</legend>${[['now', 'Leave now'], ['leave', 'Leave at'], ['arrive', 'Arrive by']].map(([v, t]) => `<label><input type="radio" name="mode" value="${v}" ${whenMode === v ? 'checked' : ''}><span>${t}</span></label>`).join('')}</fieldset>
-  <div class="fold ${whenMode === 'now' ? '' : 'open'}" id="whenbox"><div><label class="hide" for="when">Date and time</label><input type="datetime-local" id="when" value="${whenValue || berlinNow()}"></div></div>
+  <div class="fold ${whenMode === 'now' ? '' : 'open'}" id="whenbox"><div><label class="hide" for="when">Date and time</label><input type="datetime-local" id="when" value="${whenValue || berlinNow()}">
+    <div class="quick-when"><button type="button" data-qwhen="15">+15 min</button><button type="button" data-qwhen="30">+30 min</button><button type="button" data-qwhen="60">+1 h</button><button type="button" data-qwhen="tom8">Tomorrow 08:00</button></div></div></div>
   ${ticketPick()}<p class="fine hint" data-hint>${ticketSay()}</p>
-  <button class="btn main" id="find"><span>Find trains</span></button><p class="error" id="formerr" role="alert"></p></form>`;
+  <button class="btn main" id="find"><span>Find trains</span>${icon('later')}</button><p class="error" id="formerr" role="alert"></p></form>`;
 
 function drawHome() {
-  $('#head').innerHTML = `<div class="hero"><div class="say1"><h1><span>Will you</span> <span>make the</span> <span class="wide">connection?</span></h1><p>Odds for every change, based on how German trains really ran. Then live, minute by minute.</p></div>${form()}</div>${tracks()}`;
+  $('#head').innerHTML = `<div class="hero"><div class="say1"><div class="live-pill"><i></i><span id="berlin-clock">${berlinClockText()}</span></div><h1><span>Will you</span> <span>make the</span> <span class="wide">connection?</span></h1><p>Delay odds for every change, live tracking minute by minute, and mobile signal along the tracks.</p></div>${form()}</div>${tracks()}`;
   wireForm();
-  const up = trips.filter(t => ms(t.legs.at(-1).to.sched) > Date.now()).sort(byTime), recent = store.get('recent', []);
-  $('#main').innerHTML = (up.length ? `<section><h2>Your next trip</h2>${savedCard(up[0])}</section>` : '')
-    + (recent.length ? `<section><h2>Search again</h2><div class="chips">${recent.map((r, i) => `<button class="chip" data-recent="${i}">${esc(r.from.name)} ${icon('later')} ${esc(r.to.name)}</button>`).join('')}</div></section>` : '');
+  drawHomeMain();
 }
-/* Two trains and one traveller changing between them, over and over */
+function drawHomeMain() {
+  const now = Date.now(), live = activeTrip(now);
+  const up = trips.filter(t => ms(t.legs.at(-1).to.sched) > now && t.id !== live?.trip.id).sort(byTime);
+  const starredSet = new Set(routes.map(routeKey));
+  const recent = store.get('recent', []).map((r, i) => ({r, i})).filter(({r}) => r?.from?.id && r?.to?.id && !starredSet.has(routeKey(r)));
+  const placeChip = p => `<button class="chip" data-use-place="${esc(p.id)}">${icon('fav').replace('class="i"', 'class="i fav-i"')}${p.label ? `<span class="tag">${esc(p.label)}</span>` : ''}<span>${esc(p.name)}</span></button>`;
+  const routeRow = (r, i) => `<div class="route-card"><button class="rc-go" data-star-route="${i}">${icon('fav').replace('class="i"', 'class="i fav-i"')}<span>${esc(r.from.name)} ${icon('later')} ${esc(r.to.name)}</span></button><div class="rc-acts"><button class="icon" data-rev-route="${i}" aria-label="Search reverse" title="Search reverse">${icon('swap')}</button></div></div>`;
+  const popRow = (r, i) => `<div class="route-card"><button class="rc-go" data-pop-route="${i}">${icon('later')}<span>${esc(r.from.name)} ${icon('later')} ${esc(r.to.name)}</span></button></div>`;
+  const leftSec = routes.length
+    ? `<section><div class="sec-head"><h2>Starred routes</h2><a class="link" href="#/trips">Manage</a></div><div class="route-grid">${routes.slice(0, 6).map(routeRow).join('')}</div></section>`
+    : `<section><div class="sec-head"><h2>Popular connections</h2></div><div class="route-grid">${POPULAR_ROUTES.map(popRow).join('')}</div></section>`;
+  const nearbyBody = nearbyStations?.length
+    ? `<div class="nearby-list">${nearbyStations.map((s, i) => `<button class="nearby-item" data-near-pick="${i}"><span>${esc(s.name)}</span><small>${s.km} km</small></button>`).join('')}</div>`
+    : `<p class="fine">${esc(nearbyState || 'Find the closest German stations to start a trip from right where you are.')}</p>`;
+  const rightSec = `<section class="nearby-card"><div class="nearby-head"><h2>${icon('locate')}Stations near you</h2><button class="btn" data-act="find-nearby">${nearbyStations ? 'Refresh' : 'Locate'}</button></div>${nearbyBody}</section>`;
+  const modelSay = metaInfo?.data_until ? `Trained on DB runs up to ${metaInfo.data_until}` : 'Trained on real Deutsche Bahn runs';
+  const netSay = mine.network ? `${NETS[mine.network]} coverage map` : 'All 4 German networks combined';
+  const pwaCardText = installPrompt ? 'Ready to install on this device — tap to add Anschluss to your home screen.' : sync.key ? syncStatusLine() : 'Turn on account-free sync or install as an app in Settings.';
+  const pwaCardBadge = installPrompt ? 'Install ready' : isStandalone() ? 'Installed' : sync.key ? 'Synced' : 'Local';
+  const pulse = `<section><h2>Built for real train days</h2><div class="pulse-grid">
+    <div class="pulse-card" style="--n:0"><div class="pulse-top"><h3>Connection odds</h3>${ring(.89)}</div><p>${esc(modelSay)}, updated live every minute as delays unfold.</p></div>
+    <div class="pulse-card" style="--n:1"><div class="pulse-top"><h3>7-day punctuality</h3><div class="pulse-bars" aria-hidden="true">${[35, 25, 65, 28, 92, 40, 30].map((h, k) => `<i class="${h > 75 ? 'bad' : h > 55 ? 'mid' : ''}" style="height:${h}%;--k:${k}"></i>`).join('')}</div></div><p>See how your exact train actually ran over the past week, plus usual platforms.</p></div>
+    <a class="pulse-card" href="#/settings" style="--n:2"><div class="pulse-top"><h3>Track mobile signal</h3><div class="pulse-sig" aria-hidden="true"><i></i><i></i><i class="s2"></i><i class="s1"></i><i class="s0"></i><i></i><i></i></div></div><p>${esc(netSay)} — tunnels & dead zones mapped over time.</p></a>
+    <a class="pulse-card" href="#/settings" style="--n:3"><div class="pulse-top"><h3>Sync & offline PWA</h3><span class="pulse-badge"><i class="sync-dot ${installPrompt || sync.key ? (syncErr || sync.dirty ? 'warn' : '') : 'off'}"></i>${pwaCardBadge}</span></div><p>${esc(pwaCardText)}</p></a>
+  </div></section>`;
+  $('#main').innerHTML = `<div class="home-dash">`
+    + (live ? `<section>${nowTravellingCard(live)}</section>` : '')
+    + (up.length ? `<section><h2>${live ? 'Up next' : 'Your next trip'}</h2>${savedCard(up[0])}</section>` : '')
+    + `<div class="bento two">${leftSec}${rightSec}</div>`
+    + `<section><div class="sec-head"><h2>Starred places</h2>${places.length ? '<a class="link" href="#/trips">Manage</a>' : ''}</div><div class="chips">${places.map(placeChip).join('')}<button class="chip add-chip" data-act="add-place">${icon('plus')}<span>Add place</span></button></div></section>`
+    + (recent.length ? `<section><h2>Search again</h2><div class="chips">${recent.map(({r, i}) => `<span class="chip-wrap"><button class="chip" data-recent="${i}">${esc(r.from.name)} ${icon('later')} ${esc(r.to.name)}</button><button class="star-btn" data-star-recent="${i}" aria-label="Star this route">${icon('fav')}</button></span>`).join('')}</div></section>` : '')
+    + pulse + '</div>';
+  if (live) refreshActiveTrip(live.trip);
+}
+/* Two white ICE-style trains with DB Red stripes and one traveller changing between them */
 const tracks = () => `<svg class="tracks" viewBox="0 0 1200 170" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><g class="lines"><path d="M-20 50H1220M-20 120H1220M760 50l70 70M250 120l70-70"/><path class="deck" d="M470 85H730"/></g>
   <g class="t1"><rect x="-262" y="37" width="250" height="26" rx="13"/><path d="M-240 50h196" /></g><g class="t2"><rect x="475" y="107" width="250" height="26" rx="13"/><path d="M497 120h196"/></g><circle class="me" cx="600" cy="50" r="9"/></svg>`;
 
 function wireForm() {
-  picker('from'); picker('to');
-  $('#swap').onclick = () => { [picked.from, picked.to] = [picked.to, picked.from]; for (const id of ['from', 'to']) { $('#' + id).value = picked[id]?.name ?? ''; } if (!still.matches) $('#swap svg').animate([{rotate: '0deg'}, {rotate: '180deg'}], {duration: 380, easing: 'cubic-bezier(.3,1.4,.5,1)'}); };
-  $('#near').onclick = () => {
-    const say = t => $('#formerr').textContent = t;
-    if (!navigator.geolocation || !isSecureContext) return say('Your browser only shares the location on a secure (https) page.');
-    say('Looking for the nearest station…');
-    navigator.geolocation.getCurrentPosition(async p => {
-      try { const [s] = await api(`/api/nearest?lat=${p.coords.latitude}&lon=${p.coords.longitude}`); if (!s) return say('No station near you in Germany.'); picked.from = s; $('#from').value = s.name; say(''); } catch (e) { say(e.message); }
-    }, () => say('Your location is not available. Please type the station.'), {timeout: 9000, maximumAge: 12e4});
-  };
+  $('#swap').onclick = () => { [picked.from, picked.to] = [picked.to, picked.from]; refreshFormFields(); if (!still.matches) $('#swap svg').animate([{rotate: '0deg'}, {rotate: '180deg'}], {duration: 380, easing: 'cubic-bezier(.3,1.4,.5,1)'}); };
   $$('[name=mode]').forEach(r => r.onchange = () => { whenMode = r.value; $('#whenbox').classList.toggle('open', whenMode !== 'now'); if (whenMode !== 'now' && !whenValue) $('#when').value = berlinNow(); });
   $('#when').onchange = e => whenValue = e.target.value;
-  $('#form').onsubmit = async e => {
+  $('#form').onsubmit = e => {
     e.preventDefault(); $('#formerr').textContent = '';
-    for (const id of ['from', 'to']) if (!picked[id] && $('#' + id).value.trim().length > 1) {
-      const typed = encodeURIComponent($('#' + id).value.trim()), [hit] = await api('/api/stations?q=' + typed).then(h => h.length ? h : api('/api/places?q=' + typed)).catch(() => []);
-      if (hit) { picked[id] = hit; $('#' + id).value = hit.name; }
-    }
-    if (!picked.from || !picked.to) return $('#formerr').textContent = 'Pick both places from the list.';
+    if (!picked.from || !picked.to) return $('#formerr').textContent = 'Pick both places first.';
     if (picked.from.id === picked.to.id) return $('#formerr').textContent = 'Start and destination are the same.';
     search();
   };
 }
-function picker(id) {
-  const input = $('#' + id), list = $('#list-' + id);
-  let hits = [], spots = [], at = -1, wait, later, seq = 0;
-  const all = () => [...hits, ...spots];
-  const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); at = -1; };
-  const choose = s => { picked[id] = s; input.value = s.name; close(); if (id === 'from' && !picked.to) $('#to').focus(); };
-  const mark = (name, q) => { const i = name.toLowerCase().indexOf(q.toLowerCase()); return i < 0 ? esc(name) : esc(name.slice(0, i)) + `<b>${esc(name.slice(i, i + q.length))}</b>` + esc(name.slice(i + q.length)); };
-  const draw = () => {
-    list.innerHTML = all().map((s, i) => `<li role="option" id="${id}-${i}" aria-selected="${i === at}" data-i="${i}" class="${s.kind ? 'spot' : ''}" style="--n:${i}">${s.kind ? icon('pin') : ''}<span>${mark(s.name, input.value.trim())}</span></li>`).join('');
-    list.hidden = !all().length; input.setAttribute('aria-expanded', String(!!all().length)); if (at >= 0) input.setAttribute('aria-activedescendant', `${id}-${at}`);
-  };
-  input.onfocus = () => input.select();
-  input.oninput = () => {
-    delete picked[id]; clearTimeout(wait); clearTimeout(later); spots = [];
-    const typed = input.value.trim(), mineNow = () => !picked[id] && input.isConnected && input.value.trim() === typed;
-    if (typed.length < 2) return close();
-    // Addresses come from an outside service, so only ask once the typing pauses and it does not look like a station
-    if (typed.length >= 5) later = setTimeout(async () => { if (hits[0]?.name.toLowerCase() === typed.toLowerCase()) return; try { const p = await api('/api/places?q=' + encodeURIComponent(typed)); if (mineNow()) { spots = p.filter(x => !hits.some(h => h.name === x.name)); hits = hits.slice(0, p.length ? 5 : 8); if (at < 0) at = 0; draw(); } } catch {} }, 450);
-    wait = setTimeout(async () => { const n = ++seq; try { const h = await api('/api/stations?q=' + encodeURIComponent(input.value.trim())); if (n === seq && !picked[id] && input.isConnected) { hits = h; at = 0; draw(); } } catch {} }, 110);
-  };
-  input.onkeydown = e => {
-    if (list.hidden) return;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { const n = all().length; at = (at + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; draw(); e.preventDefault(); }
-    if (e.key === 'Enter') { choose(all()[Math.max(at, 0)]); e.preventDefault(); }
-    if (e.key === 'Escape') close();
-  };
-  input.onblur = () => setTimeout(close, 150);
-  list.onmousedown = e => { const li = e.target.closest('li'); if (li) { e.preventDefault(); choose(all()[li.dataset.i]); } };
+
+function findNearby(onDone) {
+  if (!navigator.geolocation || !isSecureContext) {
+    const msg = 'Your browser only shares your location on a secure (https) page.';
+    if (onDone) onDone(null, msg); else { nearbyState = msg; drawHomeMain(); }
+    return;
+  }
+  if (!onDone) { nearbyState = 'Looking for stations near you…'; drawHomeMain(); }
+  navigator.geolocation.getCurrentPosition(async p => {
+    try {
+      const list = await api(`/api/nearest?lat=${p.coords.latitude}&lon=${p.coords.longitude}`);
+      if (!list.length) {
+        const msg = 'No station found near you in Germany.';
+        if (onDone) onDone(null, msg); else { nearbyState = msg; drawHomeMain(); }
+        return;
+      }
+      nearbyStations = list; nearbyState = '';
+      if (onDone) onDone(list, ''); else if (S.view === 'home') drawHomeMain();
+    } catch (e) { if (onDone) onDone(null, e.message); else { nearbyState = e.message; drawHomeMain(); } }
+  }, () => {
+    const msg = 'Location is not available. Search by name instead.';
+    if (onDone) onDone(null, msg); else { nearbyState = msg; drawHomeMain(); }
+  }, {timeout: 9000, maximumAge: 12e4});
 }
+
+/* Full-page place picker modal: replaces inline dropdown & avoids ugly mobile auto-scroll */
+const pickModal = $('#pick-modal');
+let pickState = null;
+function recentPlaces() {
+  const seen = new Set(places.map(p => p.id)), out = [];
+  for (const r of store.get('recent', [])) for (const p of [r?.from, r?.to]) {
+    if (p?.id && p?.name && !seen.has(p.id)) { seen.add(p.id); out.push(cleanPlace(p)); }
+  }
+  return out.slice(0, 6);
+}
+function openPicker(mode) {
+  const title = mode === 'from' ? 'Where from?' : mode === 'to' ? 'Where to?' : 'Star a place';
+  pickState = {mode, q: '', hits: [], spots: [], near: nearbyStations || [], nearMsg: '', at: -1, seq: 0, wait: 0, later: 0, flat: []};
+  pickModal.innerHTML = `<div class="pick-head">
+    <div class="pick-top"><button type="button" class="icon" data-pick-close aria-label="Close">${icon('back')}</button><h2 id="pick-title">${esc(title)}</h2></div>
+    <div class="pick-search">${icon('search')}<input id="pick-q" type="search" placeholder="Search station or German address" autocomplete="off" enterkeyhint="search"><button type="button" class="icon" id="pick-clear" hidden aria-label="Clear search">${icon('x')}</button></div>
+  </div><div class="pick-body" id="pick-body"></div>`;
+  pickModal.showModal();
+  const input = $('#pick-q'), clr = $('#pick-clear');
+  input.focus();
+  drawPickBody();
+  input.oninput = () => {
+    const st = pickState; if (!st) return;
+    st.q = input.value.trim(); clr.hidden = !st.q; clearTimeout(st.wait); clearTimeout(st.later); st.spots = []; st.at = -1;
+    if (st.q.length < 2) { st.hits = []; drawPickBody(); return; }
+    const typed = st.q;
+    if (typed.length >= 5) st.later = setTimeout(async () => {
+      if (pickState !== st || st.q !== typed || st.hits[0]?.name.toLowerCase() === typed.toLowerCase()) return;
+      try { const p = await api('/api/places?q=' + encodeURIComponent(typed)); if (pickState === st && st.q === typed) { st.spots = p.filter(x => !st.hits.some(h => h.name === x.name)); drawPickBody(); } } catch {}
+    }, 420);
+    st.wait = setTimeout(async () => {
+      const n = ++st.seq;
+      try { const h = await api('/api/stations?q=' + encodeURIComponent(typed)); if (pickState === st && n === st.seq) { st.hits = h; st.at = 0; drawPickBody(); } } catch {}
+    }, 110);
+    drawPickBody();
+  };
+  clr.onclick = () => { input.value = ''; input.dispatchEvent(new Event('input')); input.focus(); };
+  input.onkeydown = e => {
+    const st = pickState; if (!st) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { if (!st.flat.length) return; st.at = (st.at + (e.key === 'ArrowDown' ? 1 : -1) + st.flat.length) % st.flat.length; drawPickBody(); e.preventDefault(); }
+    else if (e.key === 'Enter' && st.flat.length) { choosePicked(st.flat[Math.max(st.at, 0)]); e.preventDefault(); }
+  };
+}
+function drawPickBody() {
+  const st = pickState, box = $('#pick-body'); if (!st || !box) return;
+  const q = st.q, ql = q.toLowerCase();
+  const mark = name => { if (!q) return esc(name); const i = name.toLowerCase().indexOf(ql); return i < 0 ? esc(name) : esc(name.slice(0, i)) + `<b>${esc(name.slice(i, i + q.length))}</b>` + esc(name.slice(i + q.length)); };
+  const flat = [], seen = new Set();
+  const rowHtml = (p, sub = '') => {
+    const idx = flat.length; flat.push(p);
+    const starred = hasPlace(p.id), lbl = labelOf(p);
+    return `<div class="pick-row" role="option" aria-selected="${idx === st.at}" style="--n:${Math.min(idx, 10)}">
+      <button type="button" class="pick-go" data-pick-idx="${idx}">${starred ? icon('fav').replace('class="i"', 'class="i fav-i"') : p.kind ? icon('pin') : icon('stops')}<span class="txt"><strong>${lbl ? `<em class="lbl">${esc(lbl)}</em>` : ''}<span>${mark(p.name)}</span></strong>${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>
+      <button type="button" class="star-btn ${starred ? 'on' : ''}" data-pick-star="${idx}" aria-label="${starred ? 'Unstar' : 'Star'} ${esc(p.name)}">${icon('fav')}</button></div>`;
+  };
+  let html = '';
+  if (q.length < 2) {
+    html += `<div class="pick-sec"><button type="button" class="pick-action" data-pick-near>${icon('locate')}<span>Use nearest station<small>${esc(st.nearMsg || (st.near.length ? 'Tap to refresh location' : 'Finds stations close to you'))}</small></span></button></div>`;
+    if (st.near.length) {
+      const items = st.near.filter(x => !seen.has(x.id) && seen.add(x.id));
+      if (items.length) html += `<div class="pick-sec"><h3>Near you</h3><div class="pick-list">${items.map(x => rowHtml(x, `${x.km} km away`)).join('')}</div></div>`;
+    }
+    const favs = places.filter(p => !q || p.name.toLowerCase().includes(ql) || (p.label && p.label.toLowerCase().includes(ql))).filter(x => !seen.has(x.id) && seen.add(x.id));
+    if (favs.length) html += `<div class="pick-sec"><h3>Starred places</h3><div class="pick-list">${favs.map(x => rowHtml(x, x.kind ? 'Address' : '')).join('')}</div></div>`;
+    const recs = recentPlaces().filter(p => !q || p.name.toLowerCase().includes(ql)).filter(x => !seen.has(x.id) && seen.add(x.id));
+    if (recs.length) html += `<div class="pick-sec"><h3>Recent</h3><div class="pick-list">${recs.map(x => rowHtml(x)).join('')}</div></div>`;
+    if (favs.length + recs.length < 3) {
+      const hubs = HUBS.filter(x => !seen.has(x.id) && seen.add(x.id));
+      html += `<div class="pick-sec"><h3>Major hubs</h3><div class="pick-list">${hubs.map(x => rowHtml(x)).join('')}</div></div>`;
+    }
+  } else {
+    const favs = places.filter(p => p.name.toLowerCase().includes(ql) || (p.label && p.label.toLowerCase().includes(ql))).filter(x => !seen.has(x.id) && seen.add(x.id));
+    if (favs.length) html += `<div class="pick-sec"><h3>Starred</h3><div class="pick-list">${favs.map(x => rowHtml(x)).join('')}</div></div>`;
+    const sts = st.hits.filter(x => !seen.has(x.id) && seen.add(x.id));
+    if (sts.length) html += `<div class="pick-sec"><h3>Stations</h3><div class="pick-list">${sts.map(x => rowHtml(x)).join('')}</div></div>`;
+    const addrs = st.spots.filter(x => !seen.has(x.id) && seen.add(x.id));
+    if (addrs.length) html += `<div class="pick-sec"><h3>Addresses & places</h3><div class="pick-list">${addrs.map(x => rowHtml(x, 'Door-to-door')).join('')}</div></div>`;
+    if (!flat.length) html = `<p class="note">Searching for “${esc(q)}”…</p>`;
+  }
+  st.flat = flat;
+  box.innerHTML = html;
+}
+function choosePicked(p) {
+  if (!p || !pickState) return;
+  const mode = pickState.mode;
+  pickModal.close();
+  if (mode === 'star') {
+    if (!hasPlace(p.id)) {
+      places.unshift(cleanPlace({...p, addedAt: Date.now()}));
+      places = places.slice(0, 60); delete removed['place:' + p.id]; markDirty();
+    }
+    if (S.view === 'home') drawHomeMain(); else if (S.view === 'trips') drawTrips();
+    openPlaceEdit(p.id);
+    return;
+  }
+  picked[mode] = cleanPlace(p);
+  if (picked.from && picked.to && picked.from.id === picked.to.id) delete picked[mode === 'from' ? 'to' : 'from'];
+  refreshFormFields();
+  if ($('#formerr')) $('#formerr').textContent = '';
+}
+pickModal.addEventListener('close', () => { if (pickState) { clearTimeout(pickState.wait); clearTimeout(pickState.later); pickState = null; } });
+pickModal.onclick = e => {
+  if (e.target === pickModal) return pickModal.close();
+  const q = s => e.target.closest?.(s); let b;
+  if (q('[data-pick-close]')) pickModal.close();
+  else if (b = q('[data-pick-idx]')) choosePicked(pickState?.flat[+b.dataset.pickIdx]);
+  else if (b = q('[data-pick-star]')) { const item = pickState?.flat[+b.dataset.pickStar]; if (item) { togglePlace(item); drawPickBody(); } }
+  else if (q('[data-pick-near]')) {
+    if (!pickState) return;
+    pickState.nearMsg = 'Looking for stations near you…'; drawPickBody();
+    findNearby((list, err) => { if (!pickState) return; pickState.near = list || []; pickState.nearMsg = err || ''; drawPickBody(); });
+  }
+};
 
 let looking = null;
 function search() {
-  store.set('last', {from: picked.from, to: picked.to});
-  store.set('recent', [{from: picked.from, to: picked.to}, ...store.get('recent', []).filter(r => r.from.id !== picked.from.id || r.to.id !== picked.to.id)].slice(0, 5));
-  const q = new URLSearchParams({from: picked.from.id, to: picked.to.id, arrive: String(whenMode === 'arrive')});
+  const from = cleanPlace(picked.from), to = cleanPlace(picked.to);
+  store.set('last', {from, to});
+  store.set('recent', [{from, to, addedAt: Date.now()}, ...store.get('recent', []).filter(r => r.from.id !== from.id || r.to.id !== to.id)].slice(0, 5));
+  markDirty();
+  const q = new URLSearchParams({from: from.id, to: to.id, arrive: String(whenMode === 'arrive')});
   if (whenMode !== 'now') q.set('when', $('#when')?.value || whenValue || berlinNow());
-  Object.assign(S, {query: q, names: [picked.from.name, picked.to.name], found: [], next: null, previous: null, sort: 'time', error: '', loading: true, scroll: 0});
+  Object.assign(S, {query: q, names: [from.name, to.name], ends: [from, to], found: [], next: null, previous: null, sort: mine.sort, error: '', loading: true, scroll: 0});
   go('#/results'); load();
 }
 async function load(cursor, side = 'next') {
@@ -165,8 +661,8 @@ const length = t => mins(t.legs.at(-1).to.sched, t.legs[0].from.sched);
 
 function drawResults() {
   if (!S.query) return go('#/');
-  const w = S.query.get('when');
-  $('#head').innerHTML = `<div class="mini-head"><a class="icon" href="#/" aria-label="Change the search">${icon('back')}</a><div><h1>${esc(S.names[0])} <span class="to">${icon('later')}</span> ${esc(S.names[1])}</h1><p>${S.query.get('arrive') === 'true' ? 'Arrive by' : 'Leave'} ${w ? `${day(w)}, ${w.slice(11, 16)}` : 'now'}</p></div></div>${S.loading ? '<div class="busy" role="progressbar" aria-label="Looking for trains"><i></i></div>' : ''}`;
+  const w = S.query.get('when'), starred = S.ends && hasRoute(S.ends[0], S.ends[1]);
+  $('#head').innerHTML = `<div class="mini-head"><div class="mh-main"><a class="icon" href="#/" aria-label="Change the search">${icon('back')}</a><div><h1>${esc(S.names[0])} <span class="to">${icon('later')}</span> ${esc(S.names[1])}</h1><p>${S.query.get('arrive') === 'true' ? 'Arrive by' : 'Leave'} ${w ? `${day(w)}, ${w.slice(11, 16)}` : 'now'}</p></div></div>${S.ends ? `<button class="icon mh-act ${starred ? 'fav-on' : ''}" data-act="star-route" aria-label="${starred ? 'Remove starred route' : 'Star this route'}" title="${starred ? 'Remove starred route' : 'Star this route'}">${icon('fav')}</button>` : ''}</div>${S.loading ? '<div class="busy" role="progressbar" aria-label="Looking for trains"><i></i></div>' : ''}`;
   const list = [...S.found].sort(S.sort === 'safe' ? (a, b) => odds(b).rank - odds(a).rank || byTime(a, b) : S.sort === 'fast' ? (a, b) => length(a) - length(b) || byTime(a, b) : byTime);
   const best = list.length > 2 ? Math.max(...list.map(t => odds(t).rank)) : 2, fast = list.length > 2 ? Math.min(...list.map(length)) : 0;
   const fresh = !$('.results');
@@ -183,12 +679,153 @@ function drawResults() {
 }
 function card(t, i, tags) {
   const a = t.legs[0], b = t.legs.at(-1), o = odds(t), n = t.legs.length - 1, k = 'c' + keyOf(t.legs).replace(/[^a-z0-9]/gi, '').slice(-60);
-  const crowd = t.legs.reduce((s, l) => Math.max(s, l.week?.busy ?? 0), 0);
+  const crowd = t.legs.reduce((s, l) => Math.max(s, l.week?.busy ?? 0), 0), shaky = Math.max(...t.legs.map(l => l.cancelRisk ?? 0)) >= .15;
   return `<a class="card trip" href="#/trip/${pack(t.legs.map(slim))}" data-found="${S.found.indexOf(t)}" style="--n:${i};view-transition-name:${k}">
     <div class="top"><div class="times">${clock(a.from, 'big')}<i></i>${clock(b.to, 'big')}</div>${verdict(o)}</div>
     ${strip(t)}
-    <div class="sub"><span>${mins(a.from.sched, Date.now()) > 0 && mins(a.from.sched, Date.now()) < 90 ? `in ${left(a.from.real)} min` : day(a.from.sched)}, ${span(length(t))}, ${n ? `${n} change${n > 1 ? 's' : ''}` : 'direct'}${plat(a.from) ? `, ${a.from.track || a.from.usual.plan ? '' : 'usually '}platform ${esc(plat(a.from))}` : ''}${a.walk || b.after ? `, plus ${a.walk + (b.after || 0)} min walk` : ''}</span><span class="${o.tone}t">${esc(o.say)}</span></div>
-    ${tags.length || a.startsHere || crowd ? `<div class="tags">${tags.map(x => `<b>${x}</b>`).join('')}${a.startsHere ? '<span>First train starts here</span>' : ''}${crowd ? `<span>${icon('people')}Busy on ${crowd} of 7 days</span>` : ''}</div>` : ''}</a>`;
+    <div class="sub"><span>${mins(a.from.sched, Date.now()) > 0 && mins(a.from.sched, Date.now()) < 90 ? `in ${left(a.from.real)} min` : day(a.from.sched)}, ${span(length(t))}, ${n ? `${n} change${n > 1 ? 's' : ''}` : 'direct'}${plat(a.from) ? `, ${a.from.track || a.from.usual.plan ? '' : 'usually '}platform ${esc(plat(a.from))}` : ''}</span><span class="${o.tone}t">${esc(o.say)}</span></div>
+    ${walks(t)}
+    ${tags.length || a.startsHere || crowd || shaky ? `<div class="tags">${tags.map(x => `<b>${x}</b>`).join('')}${a.startsHere ? '<span>First train starts here</span>' : ''}${crowd ? `<span>${icon('people')}Busy on ${crowd} of 7 days</span>` : ''}${shaky ? '<span>Higher risk of cancellation</span>' : ''}</div>` : ''}</a>`;
+}
+
+/* ---------- now travelling (live active trip card & bar) ---------- */
+let activeFetchedAt = 0, activeFetchId = '';
+function tripSnapshot(t) {
+  const last = store.get('snap:' + t.id, null);
+  if (last && last.legs?.length === t.legs.length) {
+    const fetchedAt = last._savedAt || (last.now ? last.now * 1000 : 0);
+    return {d: last, hasSnap: true, savedAt: fetchedAt, isOffline: !navigator.onLine || (fetchedAt > 0 && Date.now() - fetchedAt > 180_000)};
+  }
+  return {d: {legs: t.legs.map(l => ({...l, from: {...l.from, real: l.from.sched, delay: 0}, to: {...l.to, real: l.to.sched, delay: 0}}))}, hasSnap: false, savedAt: 0, isOffline: !navigator.onLine};
+}
+function travelInfo(t, now = Date.now()) {
+  const {d, hasSnap, savedAt, isOffline} = tripSnapshot(t), L = d.legs, at = s => ms(s.real || s.sched);
+  const start = at(L[0].from), end = at(L.at(-1).to);
+  if (now > end || start - now > 15 * 6e4) return null;
+  const spanMs = Math.max(1, end - start), p = Math.max(0, Math.min(1, (now - start) / spanMs));
+  const mode = now < start ? 'soon' : L.some(l => now >= at(l.from) && now < at(l.to)) ? 'live' : 'wait';
+  const curIdx = mode === 'soon' ? 0 : Math.max(0, L.findIndex((l, i) => now < at(l.to) || (L[i + 1] && now < at(L[i + 1].from))));
+  const cur = L[curIdx] || L[0], nxt = L[curIdx + 1];
+  const on = s => s.track ? `Platform ${esc(s.track)}` : s.usual ? `${s.usual.plan ? 'Platform' : 'Usually platform'} ${esc(s.usual.track)}` : '';
+  let badge = 'Now travelling', headline = '', whereHtml = '', trainName = short(cur.name), delay = hasSnap ? (cur.from.delay || 0) : null;
+  if (mode === 'soon') {
+    badge = 'Boarding soon';
+    const m = left(start, now);
+    headline = `${short(L[0].name)} leaves in ${m ? span(m) : 'moments'}`;
+    whereHtml = `${on(L[0].from) ? `<b>${on(L[0].from)}</b> · ` : ''}${esc(L[0].from.name)}`;
+  } else if (mode === 'wait' && nxt) {
+    badge = 'Changing trains';
+    trainName = short(nxt.name);
+    delay = hasSnap ? (nxt.from.delay || 0) : null;
+    const m = left(at(nxt.from), now);
+    headline = `Change to ${short(nxt.name)} in ${m ? span(m) : 'moments'}`;
+    whereHtml = `${on(nxt.from) ? `<b>${on(nxt.from)}</b> · ` : ''}${esc(nxt.from.name)}`;
+  } else {
+    const m = left(at(cur.to), now);
+    headline = `${m ? span(m) : 'Arriving'} to ${cur.to.name}`;
+    const w = cur.live && !cur.cancelled ? whereabouts(cur, now) : null;
+    if (w?.at) whereHtml = `Now at <b>${esc(w.at.name)}</b> <small>· leaves ${fmt(w.dep)}</small>`;
+    else if (w?.next) { const nm = left(w.arr, now); whereHtml = `Next stop: <b>${esc(w.next.name)}</b> <small>${nm ? `in ${span(nm)}` : 'any moment'}</small>`; }
+    else whereHtml = `On <b>${esc(short(cur.name))}</b>${on(cur.to) ? ` <small>· ${on(cur.to)}</small>` : ''}`;
+    if (hasSnap) delay = cur.to.delay ?? cur.from.delay ?? 0;
+  }
+  const dots = L.slice(1).map((l, i) => {
+    const prevEnd = at(L[i].to), nextStart = at(l.from), mid = (prevEnd + nextStart) / 2;
+    return {at: Math.max(.04, Math.min(.96, (mid - start) / spanMs)), tone: l.connection ? tone(l.connection.p) : '', done: now >= nextStart};
+  });
+  return {trip: t, d, hasSnap, savedAt, isOffline, mode, badge, headline, whereHtml, trainName, delay, p, start, end, dots, href: '#/trip/' + pack(t.legs)};
+}
+function activeTrip(now = Date.now()) {
+  let soon = null;
+  for (const t of [...trips].sort(byTime)) {
+    const info = travelInfo(t, now);
+    if (!info) continue;
+    if (info.mode !== 'soon') return info;
+    if (!soon) soon = info;
+  }
+  return soon;
+}
+function nowTravellingCard(info) {
+  const a = info.d.legs[0].from, b = info.d.legs.at(-1).to;
+  const delayBadge = info.delay == null ? '' : info.delay > 0 ? `<span class="live-delay ${lateTone(info.delay)}">+${info.delay} min</span>` : '<span class="live-delay good">On time</span>';
+  const srcBadge = info.isOffline ? `<span class="live-delay mid">${!navigator.onLine ? 'Offline' : 'Saved'}${info.savedAt ? ` · ${fmt(info.savedAt)}` : ''}</span>` : '';
+  return `<a class="live-now ${info.mode}" href="${info.href}" data-live-card="${esc(info.trip.id)}" style="--p:${info.p.toFixed(4)}">
+    <div class="ln-top"><div>
+      <div class="ln-meta"><span class="live-tag"><i class="live-beacon ${info.mode}"></i><span>${esc(info.badge)}</span></span>${delayBadge}${srcBadge}</div>
+      <h3 data-ln-head>${esc(info.headline)}</h3>
+      <p class="ln-sub">${esc(a.name)} ${icon('later')} ${esc(b.name)} · ${fmt(a.real || a.sched)} – ${fmt(b.real || b.sched)}</p>
+    </div>${info.hasSnap ? verdict(odds(info.d)) : ''}</div>
+    <div class="live-rail" aria-hidden="true">
+      <div class="live-track"><div class="live-fill"></div></div>
+      ${info.dots.map(x => `<i class="live-dot ${x.done ? 'done' : x.tone}" style="left:${(x.at * 100).toFixed(2)}%"></i>`).join('')}
+      <span class="live-loco" data-ln-loco>${esc(info.trainName.slice(0, 10))}</span>
+    </div>
+    <div class="live-ends"><span>${esc(a.name)}</span><span>${esc(b.name)}</span></div>
+    <div class="live-foot"><span class="live-where" data-ln-where>${info.whereHtml}</span><span class="live-cta">Track live ${icon('later')}</span></div>
+  </a>`;
+}
+function drawNowBar() {
+  const bar = $('#now-bar'); if (!bar) return;
+  const info = activeTrip();
+  const viewingSame = S.view === 'trip' && S.cur && info && keyOf(S.cur.legs) === keyOf(info.trip.legs);
+  if (!info || viewingSame) { bar.hidden = true; bar.innerHTML = ''; bar.dataset.tid = ''; document.body.classList.remove('has-live-bar'); return; }
+  bar.hidden = false;
+  bar.className = info.mode;
+  bar.style.setProperty('--p', info.p.toFixed(4));
+  document.body.classList.add('has-live-bar');
+  const delayPill = info.isOffline
+    ? `<span class="nb-pill mid">${!navigator.onLine ? 'Offline' : 'Saved'}${info.savedAt ? ` · ${fmt(info.savedAt)}` : ''}</span>`
+    : info.delay == null ? '' : info.delay > 0 ? `<span class="nb-pill ${lateTone(info.delay)}">+${info.delay} min</span>` : '<span class="nb-pill good">On time</span>';
+  if (bar.dataset.tid !== info.trip.id || bar.dataset.mode !== info.mode) {
+    bar.dataset.tid = info.trip.id; bar.dataset.mode = info.mode;
+    bar.innerHTML = `<a href="${info.href}"><span class="nb-left"><i class="live-beacon ${info.mode}"></i><span class="nb-txt"><span class="nb-top"><span class="nb-kicker">${esc(info.badge)}</span><span class="nb-pill" data-nb-train>${esc(info.trainName)}</span><span data-nb-delay>${delayPill}</span></span><b data-nb-head>${esc(info.headline)}</b><small data-nb-where>${info.whereHtml}</small></span></span><span class="nb-go">Live ${icon('later')}</span><span class="nb-track" aria-hidden="true"><i class="nb-prog"></i></span></a>`;
+  } else {
+    const h = $('[data-nb-head]', bar), w = $('[data-nb-where]', bar), tr = $('[data-nb-train]', bar), dl = $('[data-nb-delay]', bar);
+    if (h && h.textContent !== info.headline) h.textContent = info.headline;
+    if (w && w.innerHTML !== info.whereHtml) w.innerHTML = info.whereHtml;
+    if (tr && tr.textContent !== info.trainName) tr.textContent = info.trainName;
+    if (dl && dl.innerHTML !== delayPill) dl.innerHTML = delayPill;
+  }
+  refreshActiveTrip(info.trip);
+}
+function tickActiveTravel() {
+  const info = activeTrip();
+  drawNowBar();
+  const card = $('[data-live-card]');
+  if (!card) return;
+  if (!info || card.dataset.liveCard !== info.trip.id) {
+    if (S.view === 'home') drawHomeMain(); else if (S.view === 'trips') drawTrips();
+    return;
+  }
+  card.style.setProperty('--p', info.p.toFixed(4));
+  const h = $('[data-ln-head]', card), w = $('[data-ln-where]', card), l = $('[data-ln-loco]', card);
+  if (h && h.textContent !== info.headline) h.textContent = info.headline;
+  if (w && w.innerHTML !== info.whereHtml) w.innerHTML = info.whereHtml;
+  if (l && l.textContent !== info.trainName.slice(0, 10)) l.textContent = info.trainName.slice(0, 10);
+  if (Date.now() - activeFetchedAt > EVERY) refreshActiveTrip(info.trip);
+}
+async function refreshActiveTrip(t) {
+  if (!t || (S.cur && S.cur.id === t.id) || !navigator.onLine) return;
+  if (activeFetchId === t.id && Date.now() - activeFetchedAt < EVERY) return;
+  activeFetchId = t.id; activeFetchedAt = Date.now();
+  try {
+    const d = await api('/api/live', {legs: t.legs});
+    saveSnap(t.id, d);
+    if (S.view === 'home') drawHomeMain(); else if (S.view === 'trips') drawTrips();
+    drawNowBar();
+    // Pre-cache boarding, platform, signal route & backup trains offline if not cached yet
+    const cached = await offGet(t.id);
+    if (!cached?.route || !cached?.boarding) {
+      const body = {legs: t.legs};
+      const [platform, boarding, routeRes, also] = await Promise.all([
+        api('/api/platform', body).then(x => x.legs).catch(() => null),
+        api('/api/boarding', body).then(x => x.legs).catch(() => null),
+        api('/api/route', {legs: t.legs, network: mine.network}).then(x => x.legs).catch(() => null),
+        api('/api/also', {legs: t.legs, ticket: mine.ticket}).then(x => x.legs).catch(() => null),
+      ]);
+      offSave(t.id, t.legs, {platform, boarding, route: routeRes, routeNetwork: mine.network, also});
+    }
+  } catch {}
 }
 
 /* ---------- saved trips ---------- */
@@ -199,10 +836,86 @@ function savedCard(t) {
     <button class="icon bin" data-del="${t.id}" aria-label="Remove this trip">${icon('bin')}</button></article>`;
 }
 function drawTrips() {
+  pruneOffline();
   trips.sort(byTime);
-  const up = trips.filter(t => ms(t.legs.at(-1).to.sched) > Date.now() - 36e5), old = trips.filter(t => !up.includes(t)).reverse();
-  $('#head').innerHTML = '<div class="mini-head"><div><h1>My trips</h1><p>Saved on this device only</p></div></div>';
-  $('#main').innerHTML = `<div class="saves">${up.map(savedCard).join('') || '<p class="note">No trips saved yet. Open a trip and choose “Follow this trip”. <a href="#/">Search for trains</a></p>'}${old.length ? `<h2>Past trips</h2>${old.map(savedCard).join('')}` : ''}</div>`;
+  const live = activeTrip();
+  const up = trips.filter(t => ms(t.legs.at(-1).to.sched) > Date.now() - 36e5 && t.id !== live?.trip.id), old = trips.filter(t => !up.includes(t) && t.id !== live?.trip.id).reverse();
+  $('#head').innerHTML = `<div class="mini-head"><div class="mh-main"><div><h1>My trips</h1><p id="sync-sub">${esc(syncStatusLine())}</p></div></div><button class="btn sync-btn mh-act ${sync.key ? 'live' : ''}" data-act="sync">${icon('sync')}<span>${sync.key ? (syncBusy || sync.dirty ? 'Syncing…' : 'Synced') : 'Sync'}</span></button></div>`;
+  const routeRows = routes.map((r, i) => `<div class="saved-row"><button class="row-go" data-star-route="${i}">${icon('fav')}<span><b>${esc(r.from.name)} ${icon('later')} ${esc(r.to.name)}</b></span></button><div class="row-acts"><button class="icon" data-rev-route="${i}" aria-label="Search in reverse" title="Search in reverse">${icon('swap')}</button><button class="icon" data-del-route="${i}" aria-label="Remove starred route">${icon('bin')}</button></div></div>`).join('');
+  const placeRows = places.map(p => `<div class="saved-row"><button class="row-go" data-pick-place="${esc(p.id)}">${icon('fav')}<span><b>${esc(p.label || p.name)}</b>${p.label ? `<small>${esc(p.name)}</small>` : ''}</span></button><div class="row-acts"><button class="icon" data-edit-place="${esc(p.id)}" aria-label="Edit label for ${esc(p.name)}" title="Edit label">${icon('edit')}</button><button class="icon" data-del-place="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">${icon('bin')}</button></div></div>`).join('');
+  $('#main').innerHTML = `<div class="saves">`
+    + (live ? nowTravellingCard(live) : '')
+    + (up.length ? (live ? '<h2>Upcoming trips</h2>' : '') + up.map(savedCard).join('') : live ? '' : '<p class="note">No trips saved yet. Open a trip and choose “Follow this trip”. <a href="#/">Search for trains</a></p>')
+    + (routes.length ? `<h2>Starred routes</h2>${routeRows}` : '')
+    + (places.length ? `<h2>Starred places</h2>${placeRows}` : '')
+    + (old.length ? `<h2>Past trips</h2>${old.map(savedCard).join('')}` : '')
+    + '</div>';
+  if (live) refreshActiveTrip(live.trip);
+}
+
+/* ---------- preferences / settings page ---------- */
+function drawSettings() {
+  const curTheme = store.get('theme', null) || '';
+  const notif = !('Notification' in window) ? 'Not supported in this browser' : Notification.permission === 'granted' ? 'On while a trip page stays open' : Notification.permission === 'denied' ? 'Blocked in browser settings' : 'Off';
+  const pwaNote = pwaBlock();
+  const syncCard = sync.key ? `
+    <div class="sync-status"><i class="sync-dot ${syncErr || sync.dirty ? 'warn' : ''}"></i><span>${esc(syncStatusLine())}</span></div>
+    <p class="fine">${persistOk ? 'Browser storage is marked persistent on this device.' : 'Synced to this server under your private key.'}</p>
+    <div class="sync-row">
+      <button type="button" class="btn main" data-act="sync-copy-link">${icon('copy')}Copy sync link</button>
+      ${navigator.share ? `<button type="button" class="btn" data-act="sync-share">${icon('share')}Share link</button>` : ''}
+      <button type="button" class="btn" data-act="sync-now" ${syncBusy ? 'disabled' : ''}>${icon('sync')}${syncBusy ? 'Syncing…' : 'Sync now'}</button>
+    </div>
+    <div class="sync-row">
+      <button type="button" class="btn" data-act="sync">Key & server options…</button>
+    </div>` : `
+    <p class="fine">Save your trips, starred places, routes and preferences under a private random link—no account or email required.</p>
+    <div class="sync-row">
+      <button type="button" class="btn main" data-act="sync-enable">${icon('sync')}Turn on sync</button>
+      <button type="button" class="btn" data-act="sync">Connect existing key…</button>
+    </div>`;
+  $('#head').innerHTML = `<div class="mini-head"><div class="mh-main"><a class="icon" href="#/" aria-label="Back">${icon('back')}</a><div><h1>Settings</h1><p>Appearance, travel defaults & sync</p></div></div></div>`;
+  $('#main').innerHTML = `<div class="settings">
+    <section class="set-card" style="--n:0"><h2>Appearance</h2>
+      <p class="fine">Choose how Anschluss looks on this device.</p>
+      ${choice('theme', 'set-theme', 'Appearance', THEMES, curTheme)}
+    </section>
+    <section class="set-card" style="--n:1"><h2>Travel defaults</h2>
+      <div class="set-row"><div><b>Ticket filter</b><small>${esc(ticketSay() || 'Shows all trains including ICE, IC, regional and FlixTrain.')}</small></div></div>
+      ${ticketPick()}
+      <div class="set-row"><div><b>Mobile network</b><small>Used for trackside signal maps along your train.</small></div></div>
+      ${networkPick('set')}
+      <div class="set-row"><div><b>Default results order</b><small>How search results are sorted first.</small></div></div>
+      ${choice('defsort', 'set-sort', 'Default results sort', SORTS, mine.sort)}
+    </section>
+    <section class="set-card" style="--n:2"><h2>Live trip alerts</h2>
+      <div class="set-row"><div><b>Browser notifications</b><small>${esc(notif)}</small></div>
+        ${'Notification' in window && Notification.permission === 'default' ? `<button type="button" class="btn" data-act="alerts-set">${icon('bell')}Enable alerts</button>` : ''}
+      </div>
+    </section>
+    <section class="set-card" style="--n:3"><h2>Sync & offline backup</h2>
+      ${syncCard}
+      ${pwaNote}
+      <div class="sync-row">
+        <button type="button" class="btn" data-act="backup-export">${icon('download')}Export JSON</button>
+        <button type="button" class="btn" data-act="backup-import">Import JSON</button>
+      </div>
+      <input type="file" id="backup-file-set" accept="application/json" hidden>
+    </section>
+    <section class="set-card" style="--n:4"><h2>Data & model status</h2>
+      <dl class="meta-dl">
+        <div><dt>Delay data until</dt><dd>${esc(metaInfo?.data_until || '—')}</dd></div>
+        <div><dt>Model trained</dt><dd>${esc(metaInfo?.trained_until || '—')}</dd></div>
+        <div><dt>Coverage grid</dt><dd>${esc(metaInfo?.coverage || '—')}</dd></div>
+        <div><dt>Saved locally</dt><dd>${trips.length} trips · ${places.length} places</dd></div>
+      </dl>
+      <div class="set-row"><div><b>Recent searches</b><small>Clear your search history without removing saved trips or stars.</small></div>
+        <button type="button" class="btn" data-act="clear-recent">Clear history</button>
+      </div>
+    </section>
+  </div>`;
+  const bf = $('#backup-file-set');
+  if (bf) bf.onchange = () => importBackupFile(bf.files?.[0]);
 }
 
 /* ---------- one trip ---------- */
@@ -210,22 +923,46 @@ const EVERY = 60000;
 function openTrip(arg) {
   let legs; try { legs = unpack(arg); if (!legs.length) throw 0; } catch { $('#head').innerHTML = '<div class="mini-head"><div><h1>This link does not work</h1></div></div>'; $('#main').innerHTML = '<p class="note">The trip link is incomplete. <a href="#/">Search for trains</a></p>'; return; }
   const kept = trips.find(t => keyOf(t.legs) === keyOf(legs)), known = S.found.find(t => keyOf(t.legs) === keyOf(legs));
-  S.cur = {legs, id: kept?.id, data: known || (kept && store.get('snap:' + kept.id, null)) || null, stale: !known, extra: {}, open: new Set(), auto: new Set(), tile: '', first: true, warned: new Set()};
+  const snap = kept && store.get('snap:' + kept.id, null);
+  S.cur = {legs, id: kept?.id, data: known || snap || null, stale: !known, fromCache: !known && !!snap, extra: {}, liveLoaded: new Set(), open: new Set(), auto: new Set(), tile: '', first: true, warned: new Set()};
   closeMap(); $('#map').innerHTML = '<button class="btn" id="showmap">Show the map</button>'; $('#signal').innerHTML = ''; $('#mapbox').hidden = false;
   document.title = `${legs[0].from.name} to ${legs.at(-1).to.name}`;
   if (S.cur.data) drawTrip(); else { $('#head').innerHTML = `<div class="mini-head"><a class="icon" href="#/" aria-label="Back">${icon('back')}</a><div><h1>${esc(legs[0].from.name)} ${icon('later')} ${esc(legs.at(-1).to.name)}</h1><p>Getting live data…</p></div></div><div class="busy"><i></i></div>`; $('#main').innerHTML = '<div class="ghost"></div><div class="ghost"></div>'; }
+  const c = S.cur;
+  if (kept) offGet(kept.id).then(cached => {
+    if (S.cur !== c || !cached) return;
+    let changed = false;
+    for (const k of ['platform', 'boarding', 'route', 'also']) {
+      if (cached[k] && !c.liveLoaded.has(k)) { c.extra[k] = cached[k]; changed = true; }
+    }
+    if (changed) {
+      c.cachedExtrasAt = cached.savedAt || 0;
+      if (c.data) drawTrip();
+      if (c.extra.route) { drawSignal(); if (!hasMap() && wide.matches) showMap(); }
+    }
+  });
   refresh(); details();
 }
 /* Slower extras arrive one by one; each has its own place on the page */
 function details() {
   const c = S.cur, body = {legs: c.legs};
-  const get = (name, url) => api(url, body).then(d => { if (S.cur !== c) return; c.extra[name] = d.legs; drawTrip(); }).catch(() => { if (S.cur === c) { c.extra[name] = c.legs.map(() => null); drawTrip(); } });
+  const get = (name, url) => api(url, body).then(d => {
+    if (S.cur !== c) return;
+    c.extra[name] = d.legs; c.liveLoaded.add(name);
+    if (c.id) offSave(c.id, c.legs, {[name]: d.legs});
+    drawTrip();
+  }).catch(() => {
+    if (S.cur === c && !c.extra[name]) { c.extra[name] = c.legs.map(() => null); drawTrip(); }
+  });
   get('platform', '/api/platform'); get('boarding', '/api/boarding'); network(c); timings(c);
 }
 /* The next direct trains between the same two stops */
 async function timings(c = S.cur) {
   c.alsoAt = Date.now();
-  try { const d = await api('/api/also', {legs: c.legs, ticket: mine.ticket}); if (S.cur === c) { c.extra.also = d.legs; drawTrip(); drawAlso(); } } catch {}
+  try {
+    const d = await api('/api/also', {legs: c.legs, ticket: mine.ticket});
+    if (S.cur === c) { c.extra.also = d.legs; c.liveLoaded.add('also'); if (c.id) offSave(c.id, c.legs, {also: d.legs}); drawTrip(); drawAlso(); }
+  } catch {}
 }
 const nexts = i => (S.cur.extra.also?.[i]?.trips ?? []).filter(t => when(t.legs[0].from) > Date.now() && ms(t.legs[0].from.sched) >= ms(S.cur.data.legs[i].from.sched));
 /* Coverage for your own network, or how many networks work when none is picked */
@@ -235,8 +972,20 @@ async function network(c = S.cur) {
   let legs, failed; try { legs = (await api('/api/route', {legs: c.legs, network: want})).legs; } catch (e) { failed = e; }
   if (S.cur !== c || mine.network !== want) return;
   c.asking = false;
-  if (failed) { c.extra.route = had ?? c.legs.map(() => null); if (had) { toast(failed.message); mine.network = had.find(Boolean)?.network ?? null; store.set('network', mine.network); drawSignal(); } return drawTrip(); }
-  c.extra.route = legs; drawTrip(); drawSignal(); if (had) back();
+  if (failed) {
+    const fallback = c.extra.route || had;
+    c.extra.route = fallback ?? c.legs.map(() => null);
+    if (fallback) {
+      if (had) toast(failed.message);
+      const cachedNet = fallback.find(Boolean)?.network ?? null;
+      if (had && cachedNet !== want) { mine.network = cachedNet; store.set('network', mine.network); }
+      drawSignal();
+    }
+    return drawTrip();
+  }
+  c.extra.route = legs; c.liveLoaded.add('route');
+  if (c.id) offSave(c.id, c.legs, {route: legs, routeNetwork: want});
+  drawTrip(); drawSignal(); if (had) back();
   if (want && legs.some(r => r && !r.network)) toast(`The ${NETS[want]} map is not available right now, so you see all networks`);
   if (had && hasMap()) recolour(legs); else if (!had && wide.matches) showMap();
 }
@@ -248,10 +997,10 @@ async function refresh() {
     const old = c.data; d.legs.forEach((l, i) => { c.legs[i].tripId = l.tripId; l.known = old?.legs[i]?.known; l.stopCount = Math.max(0, l.stops.length - 2); });
     const moved = old && !c.stale && d.legs.some((l, i) => l.from.track !== old.legs[i].from.track || l.to.track !== old.legs[i].to.track);
     if (old && !c.first) warn(old, d);
-    Object.assign(c, {data: d, stale: false, failed: false});
-    if (c.id) { const t = trips.find(x => x.id === c.id); if (t) { t.legs = c.legs; store.set('trips', trips); } store.set('snap:' + c.id, d); }
-    if (moved) for (const [n, u] of [['platform', '/api/platform'], ['boarding', '/api/boarding']]) api(u, {legs: c.legs}).then(x => { if (S.cur === c) { c.extra[n] = x.legs; drawTrip(); } }).catch(() => {});
-    else if (!c.first) api('/api/platform', {legs: c.legs}).then(x => { if (S.cur === c) { c.extra.platform = x.legs; drawTrip(); } }).catch(() => {});
+    Object.assign(c, {data: {...d, _savedAt: Date.now()}, stale: false, fromCache: false, failed: false});
+    if (c.id) { const t = trips.find(x => x.id === c.id); if (t) { const changed = JSON.stringify(t.legs) !== JSON.stringify(c.legs); t.legs = c.legs; if (changed) { t.updatedAt = Date.now(); markDirty(); } else store.set('trips', trips); } saveSnap(c.id, c.data); }
+    if (moved) for (const [n, u] of [['platform', '/api/platform'], ['boarding', '/api/boarding']]) api(u, {legs: c.legs}).then(x => { if (S.cur === c) { c.extra[n] = x.legs; if (c.id) offSave(c.id, c.legs, {[n]: x.legs}); drawTrip(); } }).catch(() => {});
+    else if (!c.first) api('/api/platform', {legs: c.legs}).then(x => { if (S.cur === c) { c.extra.platform = x.legs; if (c.id) offSave(c.id, c.legs, {platform: x.legs}); drawTrip(); } }).catch(() => {});
   } catch (e) {
     if (S.cur !== c) return; c.failed = true;
     if (!c.data) { $('.busy')?.remove(); $('#main').innerHTML = `<p class="note" role="alert">${esc(e.message)} <button class="link" data-act="refresh">Try again</button></p>`; }
@@ -262,7 +1011,7 @@ async function refresh() {
   if (c.data && c.extra.route && sigTimes() !== c.sigTimes) { const on = document.activeElement?.closest?.('#signal') && document.activeElement.name; drawSignal(); if (on) $(`#signal [name="${on}"]:checked`)?.focus({preventScroll: true}); }
   S.timer = setTimeout(refresh, c.failed ? 20000 : EVERY);
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.cur) refresh(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (S.cur) refresh(); if (sync.key) pullSync(); } });
 /* Between two updates the page keeps going by itself, from the latest known times */
 const follow = () => moveTrain((S.cur.data?.legs ?? []).map((l, i) => l.cancelled ? null : trainSpot(l, S.cur.extra.route?.[i])).find(Boolean));
 const stage = d => d.legs.map(l => [l.from, l.to].filter(s => ms(s.real || s.sched) <= Date.now()).length).join();
@@ -294,7 +1043,11 @@ function enRoute(l) {
   const m = left(w.arr); return `<b>${esc(w.next.name)}</b> ${m ? `in ${span(m)}` : 'any moment now'}`;
 }
 setInterval(() => {
-  const c = S.cur; if (!c?.data || document.hidden) return;
+  if (document.hidden) return;
+  const clk = $('#berlin-clock');
+  if (clk) clk.textContent = berlinClockText();
+  tickActiveTravel();
+  const c = S.cur; if (!c?.data) return;
   if (stage(c.data) !== c.stage) drawTrip(); else {
     headline();
     $$('#main .leg').forEach((e, i) => {
@@ -351,7 +1104,7 @@ function seat(l, b, run) {
 }
 /* The last seven days, and what they mean for today */
 function past(l, w, d) {
-  const n = w ? w.ran + w.cancelled : 0, some = d.legs.length > 1, notes = [some ? `${pct(l.arrRisk.late6)}% chance to arrive 6 min late or more. In 9 of 10 cases it is at most ${l.arrRisk.p90} min late.` : '', l.known === false ? 'There is little history for this train, so its delay is a rough guess.' : ''].filter(Boolean).join(' ');
+  const n = w ? w.ran + w.cancelled : 0, some = d.legs.length > 1, notes = [some ? `${pct(l.arrRisk.late6)}% chance to arrive 6 min late or more. In 9 of 10 cases it is at most ${l.arrRisk.p90} min late.` : '', l.cancelRisk != null ? `About ${pct(l.cancelRisk)}% chance that it is cancelled or skips your stop.` : '', l.known === false ? 'There is little history for this train, so its delay is a rough guess.' : ''].filter(Boolean).join(' ');
   return {name: 'cal', label: 'Last 7 days', value: n ? `${w.onTime} of ${n} on time` : w ? 'No times known' : 'No record', extra: n ? miniweek(w) : '',
     body: `${w ? `<p>${weekText(w)}${w.typical != null ? `, usually ${w.typical > 0 ? `${w.typical} min late` : 'punctual'}` : ''}.</p>${week(w, l.to.name)}` : '<p>No record for this train in the last week.</p>'}${notes ? `<p class="fine">${notes}</p>` : ''}`};
 }
@@ -364,9 +1117,38 @@ function coverage(r, i) {
 }
 /* Only long-distance trains have seats to reserve */
 const reserve = l => /^(ICE?|ECE?|RJX?|TGV|NJ|FLX|EN)(\b|\d)/.test(l.name) ? ' Reserve a seat if you can.' : '';
+const OCC = ['no info', 'low', 'medium', 'high', 'very high'];
+function occText(o) {
+  const lv = Math.max(o?.first || 0, o?.second || 0);
+  if (!lv) return '';
+  const main = o.second ? `${OCC[o.second]} crowding in 2nd class` : `${OCC[o.first]} crowding in 1st class`;
+  return o.first && o.second && o.first !== o.second ? `${main} (1st class: ${OCC[o.first]})` : main;
+}
+const srcEnd = d => !d ? 'not found' : [d.track ? `platform ${esc(d.track)}` : 'platform not known', d.schedTrack && d.track && d.schedTrack !== d.track ? `(planned ${esc(d.schedTrack)})` : ''].filter(Boolean).join(' ');
+function srcLine(label, src, bahn = false) {
+  if (!src) return '';
+  if (src.on === false) return `<p><b>${label}</b> <span class="fine">not enabled</span></p>`;
+  if (!src.from && !src.to) return `<p><b>${label}</b> <span class="fine">no matching train found</span></p>`;
+  const extra = [];
+  if (bahn) {
+    for (const k of ['from', 'to']) {
+      const o = src[k]?.occupancy && occText(src[k].occupancy);
+      if (o) extra.push(`${k === 'from' ? 'boarding' : 'getting off'}: ${o}`);
+    }
+    const msgs = [...(src.from?.messages || []), ...(src.to?.messages || [])].filter((x, i, a) => a.indexOf(x) === i);
+    if (msgs.length) extra.push(`notices: ${msgs.slice(0, 2).join('; ')}`);
+  } else if (src.from?.busy || src.from?.short || src.to?.busy || src.to?.short) extra.push('very busy / coaches missing');
+  return `<p><b>${label}</b> <span>board ${srcEnd(src.from)} · get off ${srcEnd(src.to)}</span>${extra.length ? `<br><span class="fine">${esc(extra.join(' · '))}</span>` : ''}</p>`;
+}
+function sourceFold(l, i) {
+  const s = l.sources; if (!s) return '';
+  return {name: 'list', label: 'Sources', value: 'Compare', body: `<div class="src">${srcLine('Transitous', s.transitous)}${srcLine('DB Timetables', s.db)}${srcLine('bahn.de', s.bahn, true)}</div>`};
+}
 function crowd(w, l) {
+  const o = occText(l.occupancy), lvl = Math.max(l.occupancy?.first || 0, l.occupancy?.second || 0);
   const tile = (value, body, alert) => ({name: 'people', label: 'Crowding', value, body: `<p>${body}</p>`, alert});
-  if (l.busyNow || l.shortNow) return tile(l.busyNow ? 'Very full today' : 'Coaches missing', `${l.busyNow ? 'DB expects this train to be very full today.' : 'Coaches are missing today, so it may be fuller than usual.'}${l.busyNow && l.shortNow ? ' Coaches are missing too.' : ''}${reserve(l)}`, true);
+  if (l.busyNow || l.shortNow) return tile(l.busyNow ? 'Very full today' : 'Coaches missing', `${l.busyNow ? 'DB expects this train to be very full today.' : 'Coaches are missing today, so it may be fuller than usual.'}${l.busyNow && l.shortNow ? ' Coaches are missing too.' : ''}${reserve(l)}${o ? ` bahn.de expects ${esc(o)}.` : ''}`, true);
+  if (o) return tile(`${OCC[lvl][0].toUpperCase()}${OCC[lvl].slice(1)} today`, `bahn.de expects ${esc(o)}.${lvl >= 3 ? reserve(l) : ''}`, lvl >= 3);
   if (!w) return null;
   const s = w.short ? `Coaches were missing on ${w.short} of the last ${w.runs} runs.` : '';
   if (w.busy) return tile(`Very busy ${w.busy} of ${w.runs} days`, `Reported very busy on ${w.busy} of the last ${w.runs} runs. ${s}${reserve(l)}`, true);
@@ -408,7 +1190,7 @@ function extras(d) {
   const c = S.cur, x = c.extra;
   const sets = d.legs.map((l, i) => {
     if (l.cancelled || ms(l.to.real || l.to.sched) <= Date.now()) return '';
-    const run = riding(l), list = [run ? null : getOn(l, x.platform?.[i]), l.rail ? seat(l, x.boarding?.[i], run) : null, l.rail ? past(l, l.week, d) : null, l.rail ? crowd(l.week, l) : null, coverage(x.route?.[i], i)].filter(Boolean);
+    const run = riding(l), list = [run ? null : getOn(l, x.platform?.[i]), l.rail ? seat(l, x.boarding?.[i], run) : null, l.rail ? past(l, l.week, d) : null, l.rail ? crowd(l.week, l) : null, coverage(x.route?.[i], i), l.rail && l.sources ? sourceFold(l, i) : null].filter(Boolean);
     const tiles = list.map((t, k) => {
       const key = t.name + i, open = c.tile === key, cls = `tile ${t.alert ? 'alert' : ''} ${t.dim ? 'dim' : ''} ${k === list.length - 1 && k % 2 === 0 ? 'full' : ''}`, face = `${icon(t.name)}<span><small>${t.label}</small><b>${t.value}</b></span>${t.extra ?? ''}`;
       return t.body ? `<button class="${cls}" data-tile="${key}" aria-expanded="${open}" aria-controls="tile-${key}">${face}</button><div class="panel" id="tile-${key}" ${open ? '' : 'hidden'}>${t.body}</div>` : `<div class="${cls}">${face}</div>`;
@@ -417,11 +1199,12 @@ function extras(d) {
   }).join('');
   return sets && `<section class="extras"><h2>Good to know</h2>${sets}</section>`;
 }
-const hike = (big, small) => `<li class="hike">${icon('walk')}<p><b>${esc(big)}</b> ${esc(small)}</p></li>`;
+const hike = (big, small) => `<li class="hike">${icon('walk')}<p><b>${esc(big)}</b><span>${esc(small)}</span></p></li>`;
 function change(l, i, d) {
   const c = l.connection, p = d.legs[i - 1], now = Date.now(), done = ms(l.from.real) < now, live = mins(l.from.real || l.from.sched, p.to.real || p.to.sched), b = S.cur.extra.boarding?.[i - 1];
-  const say = c.p === 0 ? 'This change does not work any more' : `${live} min to change${live !== c.gap ? ` (planned ${c.gap})` : ''}, ${b?.same ? 'same platform' : `about ${Math.max(1, c.walk)} min on foot`}`;
-  return `<li class="change ${tone(c.p)}" style="--n:${i}">${ring(c.p, 'mid')}<div><h3>${done ? 'Changed at' : 'Change at'} ${esc(l.from.name)}</h3><p>${say}</p></div>
+  const say = c.p === 0 ? 'This change does not work any more' : `${live} min to change${live !== c.gap ? ` (planned ${c.gap})` : ''}${b?.same ? ', same platform' : ''}`, moved = l.from.name !== p.to.name;
+  const onFoot = b?.same ? '' : `<p class="foot">${icon('walk')}<b>Walk ${foot(c.walk, l.walkM)}</b>${moved ? ` from ${esc(p.to.name)}` : ''}</p>`;
+  return `<li class="change ${tone(c.p)}" style="--n:${i}">${ring(c.p)}<div><h3>${done ? 'Changed at' : 'Change at'} ${esc(l.from.name)}</h3><p>${say}</p>${onFoot}</div>
     ${done ? '' : `<div class="pair">${ms(p.from.real || p.from.sched) > now ? `<button class="btn" data-swap="earlier" data-at="${i}">${icon('earlier')}Arrive earlier</button>` : ''}<button class="btn" data-swap="later" data-at="${i}">Leave later${icon('later')}</button><button class="btn" data-food="${i}:0">${icon('food')}Food</button></div>`}</li>`;
 }
 function drawTrip() {
@@ -436,10 +1219,19 @@ function drawTrip() {
     <div id="bigstrip"></div>
     <dl><div><dt>${over ? 'Arrival' : live ? 'Expected arrival' : 'Likely arrival'}</dt><dd>${fmt(over || live ? b.real || b.sched : eta(d.arrival.median))}</dd></div>${over ? '' : `<div><dt>9 in 10 chance by</dt><dd>${fmt(latest)}</dd></div>`}<div><dt>Trip time</dt><dd>${span(mins(b.real || b.sched, a.real || a.sched))}</dd></div></dl></div>`;
   headline();
+  const dataAt = d._savedAt || (d.now ? Math.min(...d.legs.map(l => l.fetched ?? d.now)) * 1000 : 0);
+  const atText = dataAt ? fmt(dataAt) : '';
+  const offline = c.failed || !navigator.onLine;
+  const dataBar = offline
+    ? `<div class="data-bar offline" role="status"><div class="db-main"><i class="db-dot"></i><div class="db-txt"><b>Offline · Stored data${atText ? ` from ${atText}` : ''}</b><small>Stops, boarding, signal & backup trains are loaded from this device. Retrying automatically.</small></div></div><button type="button" class="btn" data-act="refresh">Retry</button></div>`
+    : c.stale
+    ? `<div class="data-bar cached" role="status"><div class="db-main"><i class="db-dot"></i><div class="db-txt"><b>Showing stored data${atText ? ` from ${atText}` : ''} · Checking live…</b><small>Updating times and platforms from the server.</small></div></div></div>`
+    : `<div class="data-bar" role="status"><div class="db-main"><i class="db-dot"></i><div class="db-txt"><b>Live from internet${atText ? ` · ${atText}` : ''}</b></div></div>${c.id ? '<span class="db-tag">Saved offline · clears 24h after trip</span>' : ''}</div>`;
   $('#main').innerHTML = `<div class="tools"><button class="btn ${c.id ? 'on' : 'main'}" data-act="follow">${icon('star')}<span>${c.id ? 'Following' : 'Follow this trip'}</span></button>
       <button class="btn" data-act="share">${icon('share')}Share</button><button class="btn" data-act="calendar">${icon('cal')}Calendar</button>
       ${'Notification' in window && Notification.permission === 'default' ? `<button class="btn" data-act="alerts">${icon('bell')}Alerts</button>` : ''}</div>
-    <ol class="line-up ${first ? 'fresh' : ''}">${d.legs[0].walk ? hike(`Start walking by ${fmt(ms(a.real || a.sched) / 1000 - d.legs[0].walk * 60)}`, `${d.legs[0].walk} min on foot to ${a.name}`) : ''}${d.legs.map((l, i) => (l.connection ? change(l, i, d) : '') + leg(l, i, d)).join('')}${d.legs.at(-1).after ? hike(`There by about ${fmt(ms(b.real || b.sched) / 1000 + d.legs.at(-1).after * 60)}`, `${d.legs.at(-1).after} min on foot from ${b.name}`) : ''}</ol>
+    ${dataBar}
+    <ol class="line-up ${first ? 'fresh' : ''}">${d.legs[0].walk ? hike(`Walk ${foot(d.legs[0].walk, d.legs[0].walkM)} to ${a.name}`, `Start by ${fmt(ms(a.real || a.sched) / 1000 - d.legs[0].walk * 60)}`) : ''}${d.legs.map((l, i) => (l.connection ? change(l, i, d) : '') + leg(l, i, d)).join('')}${d.legs.at(-1).after ? hike(`Walk ${foot(d.legs.at(-1).after, d.legs.at(-1).afterM)} from ${b.name}`, `There by about ${fmt(ms(b.real || b.sched) / 1000 + d.legs.at(-1).after * 60)}`) : ''}</ol>
     ${extras(d)}
     ${ms(a.real || a.sched) < Date.now() ? '' : `<div class="whole"><h2>Whole trip</h2><div class="pair"><button class="btn" data-swap="earlier" data-at="${n}">${icon('earlier')}Travel earlier</button><button class="btn" data-swap="later" data-at="0">Travel later${icon('later')}</button></div></div>`}
     <p class="stamp"><button class="icon" id="now" data-act="refresh" aria-label="Refresh">${icon('refresh')}</button><span>${d.now ? `${c.failed ? '<b class="badt">No connection.</b> Estimated from the live data of' : 'Live data from'} ${new Date(Math.min(...d.legs.map(l => l.fetched ?? d.now)) * 1000).toLocaleTimeString('de-DE')}. ${c.failed ? 'Trying again every 20 seconds.' : 'Updates every minute, estimated in between.'}` : c.failed ? '<b class="badt">Update failed.</b> Trying again every 20 seconds.' : 'Getting live data…'}</span></p>`;
@@ -493,9 +1285,9 @@ async function swap(dir, at) {
 function pick(t, whole = true) {
   const c = S.cur, old = {legs: c.legs, id: c.id}, legs = t.legs.map(slim);
   sheet.close(); if (whole) S.found.push(t);
-  if (c.id) { const s = trips.find(x => x.id === c.id); s.legs = legs; store.set('trips', trips); store.del('snap:' + c.id); }
+  if (c.id) { const s = trips.find(x => x.id === c.id); s.legs = legs; s.updatedAt = Date.now(); store.del('snap:' + c.id); offDel(c.id); markDirty(); }
   history.replaceState(null, '', '#/trip/' + pack(legs)); route();
-  toast('Trip changed', 'Undo', () => { if (old.id) { const s = trips.find(x => x.id === old.id); if (s) { s.legs = old.legs; store.set('trips', trips); } } history.replaceState(null, '', '#/trip/' + pack(old.legs)); route(); });
+  toast('Trip changed', 'Undo', () => { if (old.id) { const s = trips.find(x => x.id === old.id); if (s) { s.legs = old.legs; s.updatedAt = Date.now(); store.del('snap:' + old.id); offDel(old.id); markDirty(); } } history.replaceState(null, '', '#/trip/' + pack(old.legs)); route(); });
 }
 /* All upcoming direct trains for one part of the trip. Picking one changes only that part */
 function openAlso(i) {
@@ -515,7 +1307,7 @@ function drawAlso() {
   if (box.dataset.now !== html) { box.dataset.now = html; box.innerHTML = html; }
 }
 function take(k) {
-  const c = S.cur, i = sheet.also, old = c.legs[i], l = {...c.extra.also[i].trips[k].legs[0], walk: old.walk, after: old.after};
+  const c = S.cur, i = sheet.also, old = c.legs[i], l = {...c.extra.also[i].trips[k].legs[0], walk: old.walk, after: old.after, walkM: old.walkM, afterM: old.afterM};
   pick(c.legs.length > 1 ? {legs: c.legs.map((x, j) => j === i ? l : x)} : {...c.extra.also[i].trips[k], legs: [l]}, c.legs.length === 1);
 }
 /* Food near a stop: how long it takes there and back, and whether your train still works out */
@@ -563,9 +1355,157 @@ function drawFood() {
   put($('#places'), !f.places.length ? '<p class="note">No food places on the map within 15 minutes on foot.</p>' : `${kinds.length > 2 ? `<fieldset class="seg fit"><legend class="hide">Kind of food</legend>${kinds.map(k => `<label><input type="radio" name="foodkind" value="${k}" data-foodkind ${f.kind === k ? 'checked' : ''}><span>${KINDS[k]}</span></label>`).join('')}</fieldset>` : ''}${shown.map(row).join('')}${some.length > shown.length ? `<button class="btn" data-act="allfood">Show ${some.length - shown.length} more</button>` : ''}
     <p class="fine">${p.kind === 'end' ? '' : `Times include ${BUY.bakery} to ${BUY.meal} min to buy, which is a guess. ${f.later.length ? 'If your ticket is only valid on your booked train, you can’t switch to a later one. ' : ''}`}Tap a place for the way there. Places and hours: OpenStreetMap.</p>`);
 }
-sheet.addEventListener('close', () => { sheet.food = sheet.also = null; });
+sheet.addEventListener('close', () => { sheet.food = sheet.also = sheet.sync = sheet.placeEdit = null; });
 sheet.addEventListener('change', e => { if (e.target.matches('[data-foodkind]')) { sheet.food.kind = e.target.value; sheet.food.all = false; drawFood(); $('[data-foodkind]:checked')?.focus({preventScroll: true}); } });
 sheet.onclick = e => { if (e.target === sheet) sheet.close(); };
+
+/* ---------- sync, backup & place label sheets ---------- */
+function openPlaceEdit(id) {
+  const p = places.find(x => x.id === id); if (!p) return;
+  sheet.placeEdit = id;
+  sheet.innerHTML = `<div class="grip"></div><button class="icon close" data-act="close" aria-label="Close">${icon('x')}</button><h2 id="sheet-title">Label starred place</h2><p>${esc(p.name)}</p>
+    <div class="sync-box"><div class="presets">${['Home', 'Work', 'University', 'Station'].map(x => `<button type="button" class="chip" data-preset="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+    <form id="label-form" class="sync-form"><input class="sync-in" id="label-in" maxlength="40" placeholder="Optional label (e.g. Home)" value="${esc(p.label || '')}"><button class="btn main">Save</button></form>
+    <div class="sync-row">${p.label ? '<button type="button" class="btn" data-act="clear-label">Clear label</button>' : ''}<button type="button" class="btn danger" data-act="unstar-edit">Remove star</button></div></div>`;
+  sheet.showModal();
+  $('#label-in')?.focus();
+  $('#label-form').onsubmit = e => {
+    e.preventDefault();
+    const cur = places.find(x => x.id === id); if (!cur) return;
+    const v = $('#label-in').value.trim().slice(0, 40);
+    if (v) cur.label = v; else delete cur.label;
+    cur.addedAt = Date.now(); markDirty(); sheet.close();
+    if (S.view === 'home') { refreshFormFields(); drawHomeMain(); } else if (S.view === 'trips') drawTrips();
+    toast(v ? `Labelled “${v}”` : 'Label cleared');
+  };
+}
+
+function openSync() {
+  sheet.sync = {showKey: false, confirmDelete: false};
+  drawSyncSheet();
+  sheet.showModal();
+}
+function drawSyncSheet() {
+  const st = sheet.sync; if (!st) return;
+  const pwaNote = pwaBlock();
+  const storageLine = persistOk ? 'Browser storage is marked persistent on this device.' : 'Browser storage alone can be cleared by the OS when space is low.';
+  const body = st.connect ? `
+    <div class="sync-card"><h3>Connect this device?</h3>
+      <p class="fine">${st.connect.summary}</p>
+      <p class="fine">Any trips or starred places already on this device will be merged with the synced copy.</p>
+      <div class="sync-row"><button type="button" class="btn main" data-act="sync-accept">Connect & merge</button><button type="button" class="btn" data-act="close">Cancel</button></div>
+    </div>`
+    : sync.key ? `
+    <div class="sync-card">
+      <div class="sync-status"><i class="sync-dot ${syncErr ? 'warn' : sync.dirty ? 'warn' : ''}"></i><span>${esc(syncStatusLine())}</span></div>
+      <p class="fine">${esc(storageLine)}</p>
+      <div class="sync-row">
+        <button type="button" class="btn main" data-act="sync-copy-link">${icon('copy')}Copy sync link</button>
+        ${navigator.share ? `<button type="button" class="btn" data-act="sync-share">${icon('share')}Share link</button>` : ''}
+      </div>
+      <div class="sync-row">
+        <button type="button" class="btn" data-act="sync-now" ${syncBusy ? 'disabled' : ''}>${icon('sync')}${syncBusy ? 'Syncing…' : 'Sync now'}</button>
+        <button type="button" class="btn" data-act="sync-toggle-key">${st.showKey ? 'Hide key' : 'Show key'}</button>
+      </div>
+      ${st.showKey ? `<p class="fine">Keep this link private—anyone with it can view or edit your synced trips and starred places.</p><div class="sync-key">${esc(sync.key)}</div><button type="button" class="btn" data-act="sync-copy-key">${icon('copy')}Copy key</button>` : ''}
+    </div>
+    <div class="sync-card"><h3>Manage this device</h3>
+      <div class="sync-row">
+        <button type="button" class="btn" data-act="sync-disconnect">Disconnect device</button>
+        <button type="button" class="btn danger" data-act="sync-delete">${st.confirmDelete ? 'Confirm server delete' : 'Delete from server'}</button>
+      </div>
+      <p class="fine">Disconnecting keeps everything on this device. Deleting removes the copy stored on the server.</p>
+    </div>` : `
+    <div class="sync-card"><h3>Sync without an account</h3>
+      <p class="fine">Stores your saved trips, starred places, routes and settings on this server under a private random key—no email or login needed. Open the link on another phone or computer to keep them in sync.</p>
+      <p class="fine">${esc(storageLine)}</p>
+      <button type="button" class="btn main" data-act="sync-enable">${icon('sync')}Turn on sync</button>
+    </div>
+    <div class="sync-card"><h3>Already syncing on another device?</h3>
+      <form id="sync-connect-form" class="sync-form"><input class="sync-in" id="sync-key-in" placeholder="Paste sync link or key" autocomplete="off"><button class="btn">Connect</button></form>
+      <p class="error" id="sync-err" role="alert"></p>
+    </div>`;
+  const backup = st.connect ? '' : `
+    <div class="sync-card"><h3>App & offline backup</h3>
+      ${pwaNote}
+      <div class="sync-row">
+        <button type="button" class="btn" data-act="backup-export">${icon('download')}Export JSON</button>
+        <button type="button" class="btn" data-act="backup-import">Import JSON</button>
+      </div>
+      <input type="file" id="backup-file" accept="application/json" hidden>
+    </div>`;
+  sheet.innerHTML = `<div class="grip"></div><button class="icon close" data-act="close" aria-label="Close">${icon('x')}</button><h2 id="sheet-title">Sync & backup</h2><p>Keep your trips and starred places safe across devices.</p><div class="sync-box">${body}${backup}</div>`;
+  const cf = $('#sync-connect-form');
+  if (cf) cf.onsubmit = async e => {
+    e.preventDefault();
+    const k = parseSyncKey($('#sync-key-in').value);
+    if (!k) return $('#sync-err').textContent = 'Please paste a valid sync link or key.';
+    $('#sync-err').textContent = '';
+    await previewConnect(k, err => { const el = $('#sync-err'); if (el) el.textContent = err; });
+  };
+  const bf = $('#backup-file');
+  if (bf) bf.onchange = () => importBackupFile(bf.files?.[0], true);
+}
+async function importBackupFile(file, closeSheet = false) {
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.trips) && !Array.isArray(parsed.places) && !Array.isArray(parsed.routes))) throw new Error('Not a valid Anschluss backup file.');
+    applyData(mergeData(snapshot(), parsed));
+    markDirty(true);
+    toast('Backup imported and merged');
+    if (closeSheet && sheet.open) sheet.close();
+  } catch (e) { toast(e.message || 'Could not read backup file.'); }
+}
+async function openSyncConnect(key) {
+  if (sync.key === key) { await pullSync(false); toast('Already synced with this key'); return; }
+  sheet.sync = {showKey: false, confirmDelete: false};
+  sheet.innerHTML = `<div class="grip"></div><button class="icon close" data-act="close" aria-label="Close">${icon('x')}</button><h2 id="sheet-title">Sync & backup</h2><p>Checking sync key…</p><div class="busy"><i></i></div>`;
+  sheet.showModal();
+  await previewConnect(key, err => { toast(err); sheet.close(); });
+}
+async function previewConnect(key, onErr) {
+  const r = await syncApi('GET', undefined, key);
+  if (!r.ok) return onErr(r.data?.detail || 'Could not find that sync key.');
+  const d = r.data.data || {};
+  const parts = [];
+  if (d.trips?.length) parts.push(`${d.trips.length} trip${d.trips.length === 1 ? '' : 's'}`);
+  if (d.places?.length) parts.push(`${d.places.length} starred place${d.places.length === 1 ? '' : 's'}`);
+  if (d.routes?.length) parts.push(`${d.routes.length} starred route${d.routes.length === 1 ? '' : 's'}`);
+  sheet.sync = {connect: {key, rev: r.data.rev, data: d, summary: parts.length ? `Found ${parts.join(', ')} in this sync vault.` : 'Connected sync vault is currently empty.'}};
+  drawSyncSheet();
+}
+async function acceptConnect() {
+  const c = sheet.sync?.connect; if (!c) return;
+  const local = snapshot();
+  const merged = mergeData(local, c.data);
+  sync = {key: c.key, rev: c.rev, at: Date.now(), dirty: false}; syncErr = '';
+  applyData(merged);
+  ensurePersist();
+  const changed = JSON.stringify(merged) !== JSON.stringify(c.data);
+  if (changed) await pushSync(false);
+  else saveSyncMeta();
+  sheet.sync = {showKey: false, confirmDelete: false};
+  drawSyncSheet();
+  toast('Device connected and synced');
+}
+async function enableSync() {
+  ensurePersist();
+  const r = await syncApi('POST', snapshot(), null);
+  if (!r.ok) return toast(r.data?.detail || 'Could not turn on sync right now.');
+  sync = {key: r.data.key, rev: r.data.rev, at: Date.now(), dirty: false}; syncErr = '';
+  saveSyncMeta();
+  toast('Sync is on. Copy your link to connect other devices.');
+}
+function exportBackup() {
+  const data = {version: 1, exportedAt: new Date().toISOString(), ...snapshot()};
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'}));
+  a.download = 'anschluss-backup.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast('Backup downloaded');
+}
 
 /* ---------- small helpers ---------- */
 let toasting;
@@ -597,23 +1537,57 @@ function warn(old, d) {
 const acts = {
   close: () => sheet.close(), allfood: () => { sheet.food.all = true; drawFood(); }, refresh, anyticket: () => setTicket('any'), again: () => { S.loading = true; drawResults(); load(); },
   next: e => { e.disabled = true; e.textContent = 'Loading…'; load(S.next, 'next'); }, previous: e => { e.disabled = true; e.textContent = 'Loading…'; load(S.previous, 'previous'); },
-  follow: () => { const c = S.cur; if (c.id) { trips = trips.filter(t => t.id !== c.id); store.del('snap:' + c.id); c.id = null; toast('Trip removed'); } else { c.id = Date.now().toString(36); trips.push({id: c.id, legs: c.legs}); if (c.data) store.set('snap:' + c.id, c.data); toast('Saved in My trips'); } store.set('trips', trips); badge(); drawTrip(); },
+  follow: () => { const c = S.cur; if (c.id) { removed['trip:' + c.id] = Date.now(); trips = trips.filter(t => t.id !== c.id); store.del('snap:' + c.id); offDel(c.id); c.id = null; toast('Trip removed'); } else { c.id = Date.now().toString(36); delete removed['trip:' + c.id]; trips.push({id: c.id, legs: c.legs, updatedAt: Date.now()}); if (c.data) saveSnap(c.id, c.data); if (Object.keys(c.extra).length) offSave(c.id, c.legs, {...c.extra, routeNetwork: mine.network}); toast('Saved offline in My trips'); } markDirty(); badge(); drawTrip(); drawNowBar(); },
   share: async () => { const url = location.href, title = document.title; try { if (navigator.share) await navigator.share({title, url}); else { await navigator.clipboard.writeText(url); toast('Link copied'); } } catch (e) { if (e.name !== 'AbortError') toast('Could not share. Copy the address of this page instead.'); } },
   calendar: () => calendar(S.cur.data), alerts: async () => { const r = await Notification.requestPermission(); toast(r === 'granted' ? 'Alerts are on while this page stays open' : 'Alerts are off'); drawTrip(); },
+  'star-route': () => { if (S.ends) toggleRoute(S.ends[0], S.ends[1]); },
+  sync: openSync, 'sync-enable': enableSync, 'sync-accept': acceptConnect,
+  'sync-now': async () => { const ok = await (sync.dirty ? pushSync(false) : pullSync(false)); if (ok) toast('Synced'); },
+  'sync-toggle-key': () => { if (sheet.sync) { sheet.sync.showKey = !sheet.sync.showKey; drawSyncSheet(); } },
+  'sync-copy-link': async () => { try { await navigator.clipboard.writeText(syncLink()); toast('Sync link copied'); } catch { toast('Could not copy. Tap Show key instead.'); } },
+  'sync-copy-key': async () => { try { await navigator.clipboard.writeText(sync.key); toast('Sync key copied'); } catch { toast('Select and copy the key manually.'); } },
+  'sync-share': async () => { try { await navigator.share({title: 'Anschluss sync link', url: syncLink()}); } catch (e) { if (e.name !== 'AbortError') toast('Could not share link.'); } },
+  'sync-disconnect': () => { clearTimeout(syncTimer); sync = {key: null, rev: 0, at: 0, dirty: false}; syncErr = ''; saveSyncMeta(); toast('Disconnected. Data kept on this device.'); },
+  'sync-delete': async () => {
+    if (!sheet.sync?.confirmDelete) { sheet.sync.confirmDelete = true; drawSyncSheet(); return; }
+    const r = await syncApi('DELETE');
+    if (r.ok || r.status === 404) { clearTimeout(syncTimer); sync = {key: null, rev: 0, at: 0, dirty: false}; syncErr = ''; saveSyncMeta(); toast('Server copy deleted. Local data kept.'); }
+    else toast(r.data?.detail || 'Could not delete from server.');
+  },
+  'backup-export': exportBackup, 'backup-import': () => ($('#backup-file') || $('#backup-file-set'))?.click(),
+  install: async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice.catch(() => {}); installPrompt = null; if (sheet.open && sheet.sync) drawSyncSheet(); if (S.view === 'settings') drawSettings(); },
+  'clear-label': () => { const p = places.find(x => x.id === sheet.placeEdit); if (!p) return; delete p.label; p.addedAt = Date.now(); markDirty(); sheet.close(); if (S.view === 'home') { refreshFormFields(); drawHomeMain(); } else if (S.view === 'trips') drawTrips(); toast('Label cleared'); },
+  'unstar-edit': () => { const p = places.find(x => x.id === sheet.placeEdit); sheet.close(); if (p) togglePlace(p); },
+  'add-place': () => openPicker('star'),
+  'find-nearby': () => findNearby(),
+  'alerts-set': async () => { const r = await Notification.requestPermission(); toast(r === 'granted' ? 'Alerts are on while a trip page stays open' : 'Alerts are off'); if (S.view === 'settings') drawSettings(); },
+  'clear-recent': () => { store.del('recent'); store.del('last'); delete picked.from; delete picked.to; markDirty(); toast('Search history cleared'); if (S.view === 'settings') drawSettings(); },
 };
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.dataset.ticket !== undefined) setTicket(t.value);
-  else if (t.dataset.network !== undefined) { mine.network = t.value || null; store.set('network', mine.network); if (S.cur) network(); }
+  else if (t.dataset.network !== undefined) { mine.network = t.value || null; store.set('network', mine.network); markDirty(true); if (S.cur) network(); }
+  else if (t.dataset.theme !== undefined) setTheme(t.value);
+  else if (t.dataset.defsort !== undefined) { mine.sort = t.value; store.set('sort', mine.sort); markDirty(true); toast(`Default sort: ${SORTS[mine.sort]}`); }
 });
 function setTicket(v) {
-  mine.ticket = v; store.set('ticket', v);
-  if (S.view === 'home') { $('[data-hint]').textContent = ticketSay(); return; }
+  mine.ticket = v; store.set('ticket', v); markDirty(true);
+  if (S.view === 'home') { const h = $('[data-hint]'); if (h) h.textContent = ticketSay(); return; }
+  if (S.view === 'settings') { drawSettings(); return; }
   Object.assign(S, {found: [], next: null, previous: null, error: '', loading: true}); drawResults(); $('[data-ticket]:checked')?.focus({preventScroll: true}); load();
 }
 document.addEventListener('click', e => {
   const q = s => e.target.closest?.(s); let b;
   if (b = q('[data-act]')) acts[b.dataset.act](b);
+  else if (b = q('[data-pick-field]')) openPicker(b.dataset.pickField);
+  else if (b = q('[data-qwhen]')) {
+    const v = b.dataset.qwhen;
+    if (v === 'tom8') { const d = new Date(Date.now() + 864e5); whenValue = d.toLocaleString('sv-SE', {timeZone: 'Europe/Berlin'}).slice(0, 10) + 'T08:00'; }
+    else whenValue = berlinNow(+v * 6e4);
+    const inp = $('#when'); if (inp) inp.value = whenValue;
+  }
+  else if (b = q('[data-pop-route]')) { const r = POPULAR_ROUTES[+b.dataset.popRoute]; if (r) { picked.from = cleanPlace(r.from); picked.to = cleanPlace(r.to); whenMode = 'now'; search(); } }
+  else if (b = q('[data-near-pick]')) { const s = nearbyStations?.[+b.dataset.nearPick]; if (s) { picked.from = cleanPlace(s); delete picked.to; refreshFormFields(); openPicker('to'); } }
   else if (b = q('[data-fold]')) { const k = b.dataset.fold, open = !S.cur.open.has(k); S.cur.open[open ? 'add' : 'delete'](k); b.setAttribute('aria-expanded', open); const box = document.getElementById(b.getAttribute('aria-controls')); if (box) { box.classList.toggle('open', open); box.firstElementChild.inert = !open; } }
   else if (b = q('[data-tile]')) { const k = b.dataset.tile; S.cur.tile = S.cur.tile === k ? '' : k; $$('[data-tile]').forEach(t => { const on = t.dataset.tile === S.cur.tile, box = t.nextElementSibling; t.setAttribute('aria-expanded', on); box.hidden = !on; box.classList.toggle('pop', on); }); }
   else if (b = q('[data-also]')) openAlso(+b.dataset.also);
@@ -621,10 +1595,21 @@ document.addEventListener('click', e => {
   else if (b = q('[data-food]')) { if (sheet.open) sheet.close(); setTimeout(() => food(...b.dataset.food.split(':').map(Number))); }
   else if (b = q('[data-swap]')) swap(b.dataset.swap, +b.dataset.at);
   else if (b = q('[data-pick]')) pick(sheet.options[b.dataset.pick]);
-  else if (b = q('[data-del]')) { const gone = trips.find(t => t.id === b.dataset.del); trips = trips.filter(t => t !== gone); store.set('trips', trips); badge(); const re = () => S.view === 'home' ? drawHome() : drawTrips(); re(); toast('Trip removed', 'Undo', () => { trips.push(gone); store.set('trips', trips); badge(); re(); }); }
-  else if (b = q('[data-recent]')) { const r = store.get('recent', [])[b.dataset.recent]; picked.from = r.from; picked.to = r.to; whenMode = 'now'; search(); }
+  else if (b = q('[data-del]')) { const gone = trips.find(t => t.id === b.dataset.del); if (!gone) return; trips = trips.filter(t => t !== gone); removed['trip:' + gone.id] = Date.now(); store.del('snap:' + gone.id); offDel(gone.id); markDirty(); badge(); const re = () => { if (S.view === 'home') drawHomeMain(); else drawTrips(); drawNowBar(); }; re(); toast('Trip removed', 'Undo', () => { delete removed['trip:' + gone.id]; gone.updatedAt = Date.now(); trips.push(gone); markDirty(); badge(); re(); }); }
+  else if (b = q('[data-recent]')) { const r = store.get('recent', [])[b.dataset.recent]; if (r) { picked.from = r.from; picked.to = r.to; whenMode = 'now'; search(); } }
+  else if (b = q('[data-star-recent]')) { const r = store.get('recent', [])[b.dataset.starRecent]; if (r) toggleRoute(r.from, r.to); }
+  else if (b = q('[data-star-route]')) { const r = routes[b.dataset.starRoute]; if (r) { picked.from = r.from; picked.to = r.to; whenMode = 'now'; search(); } }
+  else if (b = q('[data-rev-route]')) { const r = routes[b.dataset.revRoute]; if (r) { picked.from = r.to; picked.to = r.from; whenMode = 'now'; search(); } }
+  else if (b = q('[data-del-route]')) { const r = routes[b.dataset.delRoute]; if (r) toggleRoute(r.from, r.to); }
+  else if (b = q('[data-use-place]')) { const p = places.find(x => x.id === b.dataset.usePlace); if (p) usePlace(p); }
+  else if (b = q('[data-pick-place]')) { const p = places.find(x => x.id === b.dataset.pickPlace); if (p) { picked.from = cleanPlace(p); delete picked.to; go('#/'); } }
+  else if (b = q('[data-edit-place]')) openPlaceEdit(b.dataset.editPlace);
+  else if (b = q('[data-del-place]')) { const p = places.find(x => x.id === b.dataset.delPlace); if (p) togglePlace(p); }
+  else if (b = q('[data-preset]')) { const i = $('#label-in'); if (i) { i.value = b.dataset.preset; i.focus(); } }
   else if (q('#showmap')) { if (S.cur?.extra.route) showMap(); }
   else if (q('[data-found]')) S.scroll = scrollY;
 });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+pruneOffline();
 route();
+if (sync.key) (sync.dirty ? pushSync() : pullSync());

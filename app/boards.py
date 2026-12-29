@@ -93,13 +93,17 @@ class Boards:
         return None
 
     async def fill(self, legs):
-        """Put official platforms and notices into the legs of a trip."""
+        """Put official platforms and notices into the legs of a trip. Returns the matches by (leg id, end)."""
+        out = {}
+
         async def one(leg, k):
             s = leg[k]
             hit = await self.stop(s.get("evas") or [], leg["short"], datetime.fromisoformat(s["sched"].replace("Z", "+00:00")), k == "from")
             if hit:
+                out[id(leg), k] = hit
                 s["track"], s["schedTrack"] = hit[0] or s["track"], hit[1] or s["schedTrack"]
                 leg["busyNow"] = leg.get("busyNow") or bool(hit[2] & BUSY)
                 leg["shortNow"] = leg.get("shortNow") or bool(hit[2] & SHORT)
         if self.on:
             await asyncio.gather(*(one(l, k) for l in legs if l["rail"] for k in ("from", "to")))
+        return out

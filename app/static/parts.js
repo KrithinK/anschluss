@@ -20,10 +20,10 @@ const I = {
   food: 'M5 3v5a2.5 2.5 0 005 0V3M7.500 3v18M17 21V3c-2 1-3 4-3 8h3',
   seat: 'M7 4v9h8M7 17h10M15 13v7M7 17v3', stairs: 'M4 19h4v-4h4v-4h4V7h4', lift: 'M6 4h12v16H6zM9.5 10l2.5-3 2.5 3M9.5 14l2.5 3 2.5-3', escalator: 'M3 18h4L17 7h4M9 8V5M9 5l-2 2M9 5l2 2',
   people: 'M9 11a3 3 0 100-6 3 3 0 000 6zM3 20c0-4 2.5-6 6-6s6 2 6 6M16 5.5a3 3 0 010 5M18 14.5c2 .8 3 2.7 3 5.5', signal: 'M5 19v-3M10 19v-7M15 19V9M20 19V5',
-  platform: 'M4 18h16M7 14h10V6a2 2 0 00-2-2H9a2 2 0 00-2 2zM7 10h10', stops: 'M7 4v16M7 6h.01M7 12h.01M7 18h.01M12 6h7M12 12h7M12 18h7', back: 'M15 5l-7 7 7 7', down: 'M6 9l6 6 6-6',
+  platform: 'M4 18h16M7 14h10V6a2 2 0 00-2-2H9a2 2 0 00-2 2zM7 10h10', stops: 'M7 4v16M7 6h.01M7 12h.01M7 18h.01M12 6h7M12 12h7M12 18h7', list: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', back: 'M15 5l-7 7 7 7', down: 'M6 9l6 6 6-6',
   walk: 'M13 5a1.5 1.5 0 100-3 1.5 1.5 0 000 3zM10 21l2-6-2.500-2.500L11 8l3 3h3M11 8L8 10v3M12 15l3 6',
   swap: 'M8 4v15M8 19l-3-3M8 19l3-3M16 20V5M16 5l-3 3M16 5l3 3', share: 'M12 15V4M12 4L8 8M12 4l4 4M5 13v6h14v-6', cal: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', bell: 'M6 17V11a6 6 0 1112 0v6l1.5 1h-15zM10 21h4',
-  pin: 'M12 21s7-6 7-11a7 7 0 10-14 0c0 5 7 11 7 11zM12 12a2 2 0 100-4 2 2 0 000 4z', theme: 'M20 14.5A8.5 8.5 0 119.5 4 7 7 0 0020 14.5z', warn: 'M12 4l9 16H3zM12 10v4M12 17v.5', star: 'M6 4h12v16l-6-4-6 4z', bin: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13', x: 'M6 6l12 12M18 6L6 18', refresh: 'M19 12a7 7 0 11-2-5M17 3v4h-4', earlier: 'M19 12H5M10 7l-5 5 5 5', later: 'M5 12h14M14 7l5 5-5 5',
+  pin: 'M12 21s7-6 7-11a7 7 0 10-14 0c0 5 7 11 7 11zM12 12a2 2 0 100-4 2 2 0 000 4z', theme: 'M20 14.5A8.5 8.5 0 119.5 4 7 7 0 0020 14.5z', warn: 'M12 4l9 16H3zM12 10v4M12 17v.5', star: 'M6 4h12v16l-6-4-6 4z', fav: 'M12 3.5l2.6 5.3 5.9.9-4.3 4.2 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.2 5.9-.9z', sync: 'M4 12a8 8 0 0113.7-5.6L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 01-13.7 5.6L4 15.5M4 20v-4.5h4.5', copy: 'M9 9h10v11H9zM5 15H4a1 1 0 01-1-1V4a1 1 0 011-1h10a1 1 0 011 1v1', check: 'M5 12.5l4.5 4.5L19 7.5', download: 'M12 4v11M8 11l4 4 4-4M5 19h14', edit: 'M4 20h4l10.5-10.5-4-4L4 16v4zM13.5 6.5l4 4', settings: 'M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 010 4h-.09c-.66 0-1.25.4-1.51 1z', search: 'M11 19a8 8 0 100-16 8 8 0 000 16zM21 21l-4.35-4.35', plus: 'M12 5v14M5 12h14', locate: 'M12 2v3M12 19v3M2 12h3M19 12h3M12 17a5 5 0 100-10 5 5 0 000 10z', bin: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13', x: 'M6 6l12 12M18 6L6 18', refresh: 'M19 12a7 7 0 11-2-5M17 3v4h-4', earlier: 'M19 12H5M10 7l-5 5 5 5', later: 'M5 12h14M14 7l5 5-5 5',
 };
 export const icon = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${I[n]}"/></svg>`;
 
@@ -62,6 +62,19 @@ export function strip(t, now) {
   return `<div class="strip" aria-hidden="true">${t.legs.map((l, i) => { const f = l.from.real || l.from.sched, e = l.to.real || l.to.sched, w = at(e) - at(f);
     return `<i class="run ${l.cancelled ? 'off' : ''}" style="left:${at(f)}%;width:${w}%;--n:${i}"><span>${w > 13 ? esc(short(l.name)) : ''}</span></i>${l.connection ? `<i class="dot ${tone(l.connection.p)}" style="left:${(+at(f) + +at(t.legs[i - 1].to.real || t.legs[i - 1].to.sched)) / 2}%"></i>` : ''}`; }).join('')}
     ${now > a && now < b ? `<i class="now" style="left:${(now - a) / len * 100}%"></i>` : ''}</div>`;
+}
+
+/* Walks: how long and how far. Older saved trips only know the minutes */
+export const far = m => m < 30 ? '' : m < 950 ? `${Math.max(50, Math.round(m / 50) * 50)} m` : `${(m / 1000).toFixed(1)} km`;
+export const foot = (n, m) => `${Math.max(1, n)} min${far(m || 0) ? ` (${far(m)})` : ''}`;
+/* For trips with a bus, a tram or a door at one end: all walking in one line, and where it is */
+export function walks(t) {
+  const a = t.legs[0], z = t.legs.at(-1), mid = t.legs.slice(1);
+  if (!a.walk && !z.after && t.legs.every(l => l.rail)) return '';
+  const sum = (k, last) => t.legs.reduce((s, l) => s + (l[k] || 0), 0) + (z[last] || 0), all = sum('walk', 'after');
+  if (!all) return '';
+  const parts = [a.walk ? `${a.walk} min to ${esc(a.from.name)}` : '', ...mid.map(l => l.walk ? `${l.walk} min ${l.from.name === t.legs[t.legs.indexOf(l) - 1].to.name ? 'changing at' : 'over to'} ${esc(l.from.name)}` : ''), z.after ? `${z.after} min at the end` : ''].filter(Boolean);
+  return `<div class="walks">${icon('walk')}<p><b>Walk ${foot(all, sum('walkM', 'afterM'))}</b>${parts.length > 1 ? ' in total' : ''}<span>${parts.join(', ')}</span></p></div>`;
 }
 
 export function clock(s, cls = '') {
