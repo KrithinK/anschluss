@@ -783,18 +783,33 @@ function nowTravellingCard(info) {
   const delayBadge = info.delay == null ? '' : info.delay > 0 ? `<span class="live-delay ${lateTone(info.delay)}">+${info.delay} min</span>` : '<span class="live-delay good">On time</span>';
   const srcBadge = info.isOffline ? `<span class="live-delay mid">${!navigator.onLine ? 'Offline' : 'Saved'}${info.savedAt ? ` · ${fmt(info.savedAt)}` : ''}</span>` : '';
   return `<a class="live-now ${info.mode}" href="${info.href}" data-live-card="${esc(info.trip.id)}" style="--p:${info.p.toFixed(4)}">
-    <div class="ln-top"><div>
-      <div class="ln-meta"><span class="live-tag"><i class="live-beacon ${info.mode}"></i><span>${esc(info.badge)}</span></span>${delayBadge}${srcBadge}</div>
-      <h3 data-ln-head>${esc(info.headline)}</h3>
-      <p class="ln-sub">${esc(a.name)} ${icon('later')} ${esc(b.name)} · ${fmt(a.real || a.sched)} – ${fmt(b.real || b.sched)}</p>
-    </div>${info.hasSnap ? verdict(odds(info.d)) : ''}</div>
-    <div class="live-rail" aria-hidden="true">
-      <div class="live-track"><div class="live-fill"></div></div>
-      ${info.dots.map(x => `<i class="live-dot ${x.done ? 'done' : x.tone}" style="left:${(x.at * 100).toFixed(2)}%"></i>`).join('')}
-      <span class="live-loco" data-ln-loco>${esc(info.trainName.slice(0, 10))}</span>
+    <div class="live-stage" aria-hidden="true">
+      <div class="ls-masts"></div>
+      <div class="ls-cat"></div>
+      <div class="ls-rail">
+        <div class="ls-track"><div class="ls-fill"></div></div>
+        ${info.dots.map(x => `<i class="live-dot ${x.done ? 'done' : x.tone}" style="left:${(x.at * 100).toFixed(2)}%"></i>`).join('')}
+        <div class="ls-train">
+          <svg class="ls-ice" viewBox="0 0 140 28" aria-hidden="true">
+            <defs><linearGradient id="ls-beam" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#fff7b8" stop-opacity=".78"/><stop offset="100%" stop-color="#fff7b8" stop-opacity="0"/></linearGradient></defs>
+            <polygon class="ls-glow" fill="url(#ls-beam)" points="104,9 140,2 140,24 104,19"/>
+            <path fill="#fff" d="M10 4H86C96 4 106 10 106 15C106 20 96 24 86 24H10C4 24 1 20 1 14C1 8 4 4 10 4Z"/>
+            <rect fill="#EC0016" x="4" y="14.5" width="98" height="3" rx="1.4"/>
+            <g fill="#14161a" opacity=".82"><rect x="12" y="7.5" width="16" height="4.8" rx="1.5"/><rect x="32" y="7.5" width="16" height="4.8" rx="1.5"/><rect x="52" y="7.5" width="16" height="4.8" rx="1.5"/><path d="M72 7.5H86C91 7.5 95 9.5 97 12.3H72Z"/></g>
+          </svg>
+          <span class="ls-lbl" data-ln-loco>${esc(info.trainName.slice(0, 10))}</span>
+        </div>
+      </div>
+      <div class="ls-ends"><span>${esc(a.name)}</span><span>${esc(b.name)}</span></div>
     </div>
-    <div class="live-ends"><span>${esc(a.name)}</span><span>${esc(b.name)}</span></div>
-    <div class="live-foot"><span class="live-where" data-ln-where>${info.whereHtml}</span><span class="live-cta">Track live ${icon('later')}</span></div>
+    <div class="ln-body">
+      <div class="ln-top"><div>
+        <div class="ln-meta"><span class="live-tag"><i class="live-beacon ${info.mode}"></i><span>${esc(info.badge)}</span></span>${delayBadge}${srcBadge}</div>
+        <h3 data-ln-head>${esc(info.headline)}</h3>
+        <p class="ln-sub">${esc(a.name)} ${icon('later')} ${esc(b.name)} · ${fmt(a.real || a.sched)} – ${fmt(b.real || b.sched)}</p>
+      </div>${info.hasSnap ? verdict(odds(info.d)) : ''}</div>
+      <div class="live-foot"><span class="live-where" data-ln-where>${info.whereHtml}</span><span class="live-cta">Track live ${icon('later')}</span></div>
+    </div>
   </a>`;
 }
 function drawNowBar() {
@@ -811,7 +826,7 @@ function drawNowBar() {
     : info.delay == null ? '' : info.delay > 0 ? `<span class="nb-pill ${lateTone(info.delay)}">+${info.delay} min</span>` : '<span class="nb-pill good">On time</span>';
   if (bar.dataset.tid !== info.trip.id || bar.dataset.mode !== info.mode) {
     bar.dataset.tid = info.trip.id; bar.dataset.mode = info.mode;
-    bar.innerHTML = `<a href="${info.href}"><span class="nb-left"><i class="live-beacon ${info.mode}"></i><span class="nb-txt"><span class="nb-top"><span class="nb-kicker">${esc(info.badge)}</span><span class="nb-pill" data-nb-train>${esc(info.trainName)}</span><span data-nb-delay>${delayPill}</span></span><b data-nb-head>${esc(info.headline)}</b><small data-nb-where>${info.whereHtml}</small></span></span><span class="nb-go">Live ${icon('later')}</span></a><span class="nb-track" aria-hidden="true"><i class="nb-prog"></i></span>`;
+    bar.innerHTML = `<span class="nb-track" aria-hidden="true"><i class="nb-prog"></i></span><a href="${info.href}"><span class="nb-left"><i class="live-beacon ${info.mode}"></i><span class="nb-txt"><span class="nb-top"><span class="nb-kicker">${esc(info.badge)}</span><span class="nb-pill" data-nb-train>${esc(info.trainName)}</span><span data-nb-delay>${delayPill}</span></span><b data-nb-head>${esc(info.headline)}</b><small data-nb-where>${info.whereHtml}</small></span></span><span class="nb-go">Live ${icon('later')}</span></a>`;
   } else {
     const h = $('[data-nb-head]', bar), w = $('[data-nb-where]', bar), tr = $('[data-nb-train]', bar), dl = $('[data-nb-delay]', bar);
     if (h && h.textContent !== info.headline) h.textContent = info.headline;

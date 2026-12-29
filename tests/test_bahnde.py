@@ -1,14 +1,16 @@
 """The bahn.de adapter, its fallbacks and the source comparison. All HTTP is mocked."""
 import asyncio
+import json
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.bahnde import BERLIN, BahnDE, occupancy
+from app.bahnde import BERLIN, PRODUCTS, BahnDE, occupancy
 from tests.test_app import fake_trip, saved
 
 
@@ -23,9 +25,16 @@ def local(s):
     return t.astimezone(BERLIN).strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def entry(eva, when, **more):
-    return {"bahnhofsId": str(eva), "zeit": local(when), "ezZeit": local(when), "gleis": "1", "journeyId": "J1",
-            "verkehrmittel": {"name": "ICE 107", "mittelText": "ICE 107"}, "meldungen": [], **more}
+def entry(eva, when, dep=True, **more):
+    at = "abgangsDatum" if dep else "ankunftsDatum"
+    ez = "ezAbgangsDatum" if dep else "ezAnkunftsDatum"
+    return {"abfrageOrt": {"evaNr": str(eva), "name": "Köln Hbf"},
+            at: local(when), ez: local(when), "gleis": "1", "zuglaufId": "J1",
+            "mitteltext": "ICE 107", "zugnummer": "107", "echtzeitNotizen": [], **more}
+
+
+def body_of(r):
+    return json.loads(r.content.decode("utf-8"))
 
 
 def test_bahn_de_reads_platform_occupancy_and_notices(monkeypatch):
@@ -34,23 +43,30 @@ def test_bahn_de_reads_platform_occupancy_and_notices(monkeypatch):
     seen = []
 
     def reply(r):
-        seen.append((r.url.path, dict(r.url.params)))
-        if r.url.path.endswith("/abfahrten"):
-            assert r.url.params["ortExtId"] == "8000207"
-            assert r.url.params["ortId"] == "A=1@L=8000207@"
-            assert r.url.params.get_list("verkehrsmittel[]") == ["ICE", "EC_IC", "IR", "REGIONAL", "SBAHN"]
-            return httpx.Response(200, json={"entries": [
-                entry("8000207", when, gleis="Fern 5", journeyId="J1", meldungen=[{"text": "board note"}]),
-                entry("8000207", when, journeyId="other", verkehrmittel={"name": "ICE 999"}),
-                {"bahnhofsId": "8000207", "zeit": local(when), "journeyId": "broken"},  # no train name
+        seen.append((r.method, r.url.path))
+        if r.url.path.endswith("/bahnhofstafel/abfahrt"):
+            assert r.headers["Content-Type"].startswith("application/x.db.vendo.mob.bahnhofstafeln")
+            assert r.headers["X-Correlation-ID"]
+            body = body_of(r)
+            assert body["ursprungsBahnhofId"] == "A=1@L=8000207@"
+            assert body["verkehrsmittel"] == list(PRODUCTS)
+            assert body["anfragezeit"] and body["datum"]
+            return httpx.Response(200, json={"bahnhofstafelAbfahrtPositionen": [
+                entry("8000207", when, gleis="Fern 5", zuglaufId="J1",
+                      echtzeitNotizen=[{"text": "board note"}]),
+                entry("8000207", when, zuglaufId="other", mitteltext="ICE 999", zugnummer="999"),
+                {"abfrageOrt": {"evaNr": "8000207"}, "abgangsDatum": local(when),
+                 "zuglaufId": "broken"},  # no train name
             ]})
-        if r.url.path.endswith("/fahrt"):
-            assert r.url.params["journeyId"] == "J1" and r.url.params["poly"] == "false"
-            return httpx.Response(200, json={"zugName": "ICE 107", "cancelled": False, "halte": [
-                {"extId": "8000207", "name": "Köln Hbf", "gleis": "Fern 5", "ezGleis": "7", "cancelled": False,
-                 "abfahrt": {"sollzeit": local(when), "echtzeit": local(when)},
-                 "auslastungsmeldungen": [{"klasse": "KLASSE_1", "stufe": 1}, {"klasse": "KLASSE_2", "stufe": 3}],
-                 "risNotizen": [{"value": "Vorfahrt eines anderen Zuges"}]},
+        if "/zuglauf/" in r.url.path:
+            assert r.method == "GET"
+            assert unquote(r.url.path.rsplit("/", 1)[-1]) == "J1"
+            assert r.headers["Content-Type"].startswith("application/x.db.vendo.mob.zuglauf")
+            return httpx.Response(200, json={"mitteltext": "ICE 107", "cancelled": False, "halte": [
+                {"ort": {"evaNr": "8000207", "name": "Köln Hbf"}, "gleis": "Fern 5", "ezGleis": "7",
+                 "cancelled": False, "abgangsDatum": local(when), "ezAbgangsDatum": local(when),
+                 "auslastungsInfos": [{"klasse": "KLASSE_1", "stufe": 1}, {"klasse": "KLASSE_2", "stufe": 3}],
+                 "echtzeitNotizen": [{"text": "Vorfahrt eines anderen Zuges"}]},
             ]})
         return httpx.Response(404)
 
@@ -67,7 +83,8 @@ def test_bahn_de_reads_platform_occupancy_and_notices(monkeypatch):
     assert got["track"] == "7" and got["schedTrack"] == "5" and got["journeyId"] == "J1"
     assert got["occupancy"] == {"first": 1, "second": 3} and got["name"] == "ICE 107"
     assert got["messages"] == ["Vorfahrt eines anderen Zuges", "board note"] and not got["cancelled"]
-    assert [p.rsplit("/", 1)[-1] for p, _ in seen] == ["abfahrten", "fahrt"]
+    assert seen[0] == ("POST", "/bahnhofstafel/abfahrt")
+    assert seen[1][0] == "GET" and "/zuglauf/" in seen[1][1]
 
 
 def test_bahn_de_arrivals_match_the_arrival_stop(monkeypatch):
@@ -77,11 +94,14 @@ def test_bahn_de_arrivals_match_the_arrival_stop(monkeypatch):
 
     def reply(r):
         paths.append(r.url.path)
-        if r.url.path.endswith("/ankuenfte"):
-            return httpx.Response(200, json={"entries": [entry("8000207", when, gleis="Fern 5")]})
-        return httpx.Response(200, json={"halte": [
-            {"extId": "8000207", "name": "Köln Hbf", "gleis": "3", "ankunft": {"sollzeit": local(when)},
-             "auslastungsmeldungen": [{"klasse": "KLASSE_2", "stufe": 0}]},
+        if r.url.path.endswith("/bahnhofstafel/ankunft"):
+            return httpx.Response(200, json={"bahnhofstafelAnkunftPositionen": [
+                entry("8000207", when, dep=False, gleis="Fern 5"),
+            ]})
+        return httpx.Response(200, json={"mitteltext": "ICE 107", "halte": [
+            {"ort": {"evaNr": "8000207", "name": "Köln Hbf"}, "gleis": "3",
+             "ankunftsDatum": local(when),
+             "auslastungsInfos": [{"klasse": "KLASSE_2", "stufe": 0}]},
         ]})
 
     async def go():
@@ -95,7 +115,7 @@ def test_bahn_de_arrivals_match_the_arrival_stop(monkeypatch):
 
     got = asyncio.run(go())
     assert got["track"] == "3" and got["schedTrack"] == "3" and got["occupancy"] == {}
-    assert paths[0].endswith("/ankuenfte")
+    assert paths[0].endswith("/bahnhofstafel/ankunft")
 
 
 def test_bahn_de_blocked_backs_off(monkeypatch):
@@ -105,7 +125,7 @@ def test_bahn_de_blocked_backs_off(monkeypatch):
     async def go():
         b = BahnDE()
         await b.client.aclose()
-        b.client = httpx.AsyncClient(base_url="https://x.test/", transport=httpx.MockTransport(lambda r: calls.append(1) or httpx.Response(403, json={"code": "OPS_BLOCKED"})))
+        b.client = httpx.AsyncClient(base_url="https://x.test/", transport=httpx.MockTransport(lambda r: calls.append(1) or httpx.Response(452, json={"code": "OPS_BLOCKED"})))
         when = datetime.now(timezone.utc) + timedelta(hours=1)
         try:
             return [await b.stop(["8000207"], "ICE 107", when, True) for _ in range(3)]
@@ -150,19 +170,25 @@ def test_live_and_compare_show_all_sources(client, monkeypatch):
     monkeypatch.setattr(main.S["db"], "on", False)
 
     def reply(r):
-        calls.append(r.url.path.rsplit("/", 1)[-1])
-        if r.url.path.endswith(("abfahrten", "ankuenfte")):
-            eva = r.url.params["ortExtId"]
-            sched = leg["from"]["scheduledDeparture"] if r.url.path.endswith("abfahrten") else leg["to"]["scheduledArrival"]
-            return httpx.Response(200, json={"entries": [entry(eva, sched, journeyId="J1")]})
-        if r.url.path.endswith("fahrt"):
-            return httpx.Response(200, json={"zugName": "ICE 107", "halte": [
-                {"extId": from_evas[0], "name": leg["from"]["name"], "gleis": "8", "ezGleis": "9",
-                 "abfahrt": {"sollzeit": local(leg["from"]["scheduledDeparture"])},
-                 "auslastungsmeldungen": [{"klasse": "KLASSE_1", "stufe": 1}, {"klasse": "KLASSE_2", "stufe": 2}],
-                 "risNotizen": [{"value": "Vorfahrt eines anderen Zuges"}]},
-                {"extId": to_evas[0], "name": leg["to"]["name"], "gleis": "3",
-                 "ankunft": {"sollzeit": local(leg["to"]["scheduledArrival"])}, "auslastungsmeldungen": []},
+        if r.url.path.endswith(("bahnhofstafel/abfahrt", "bahnhofstafel/ankunft")):
+            dep = r.url.path.endswith("abfahrt")
+            calls.append("abfahrt" if dep else "ankunft")
+            eva = body_of(r)["ursprungsBahnhofId"].split("L=")[1].split("@")[0]
+            sched = leg["from"]["scheduledDeparture"] if dep else leg["to"]["scheduledArrival"]
+            return httpx.Response(200, json={
+                "bahnhofstafelAbfahrtPositionen" if dep else "bahnhofstafelAnkunftPositionen": [
+                    entry(eva, sched, dep=dep, zuglaufId="J1"),
+                ],
+            })
+        if "/zuglauf/" in r.url.path:
+            calls.append("zuglauf")
+            return httpx.Response(200, json={"mitteltext": "ICE 107", "halte": [
+                {"ort": {"evaNr": from_evas[0], "name": leg["from"]["name"]}, "gleis": "8", "ezGleis": "9",
+                 "abgangsDatum": local(leg["from"]["scheduledDeparture"]),
+                 "auslastungsInfos": [{"klasse": "KLASSE_1", "stufe": 1}, {"klasse": "KLASSE_2", "stufe": 2}],
+                 "echtzeitNotizen": [{"text": "Vorfahrt eines anderen Zuges"}]},
+                {"ort": {"evaNr": to_evas[0], "name": leg["to"]["name"]}, "gleis": "3",
+                 "ankunftsDatum": local(leg["to"]["scheduledArrival"]), "auslastungsInfos": []},
             ]})
         return httpx.Response(404)
 
@@ -184,7 +210,7 @@ def test_live_and_compare_show_all_sources(client, monkeypatch):
         out = cmp.json()["legs"][0]
         assert out["occupancy"] == {"first": 1, "second": 2} and out["sources"]["bahn"]["from"]["track"] == "9"
         assert out["sources"]["transitous"]["from"]["track"] == "4"
-    assert "abfahrten" in calls and "ankuenfte" in calls and "fahrt" in calls
+    assert "abfahrt" in calls and "ankunft" in calls and "zuglauf" in calls
 
 
 def test_live_uses_bahn_de_delays_and_platforms(client, monkeypatch):
@@ -197,20 +223,31 @@ def test_live_uses_bahn_de_delays_and_platforms(client, monkeypatch):
     calls = []
 
     def halt(s, a, d, track="9", sched_track="5"):
-        out = {"extId": evas(s), "name": s["name"], "gleis": sched_track, "ezGleis": track, "cancelled": False}
-        for key, tag, sched in (("departure", "abfahrt", "scheduledDeparture"), ("arrival", "ankunft", "scheduledArrival")):
-            if s.get(sched):
-                at = datetime.fromisoformat(s[sched].replace("Z", "+00:00")) + timedelta(minutes=(a if key == "arrival" else d))
-                out[tag] = {"sollzeit": local(s[sched]), "echtzeit": local(at)}
+        out = {"ort": {"evaNr": evas(s), "name": s["name"]},
+               "gleis": sched_track, "ezGleis": track, "cancelled": False}
+        for key, tag, ez, offset in (("departure", "abgangsDatum", "ezAbgangsDatum", d),
+                                     ("arrival", "ankunftsDatum", "ezAnkunftsDatum", a)):
+            if s.get("scheduled" + ("Departure" if key == "departure" else "Arrival")):
+                sched = s["scheduled" + ("Departure" if key == "departure" else "Arrival")]
+                at = datetime.fromisoformat(sched.replace("Z", "+00:00")) + timedelta(minutes=offset)
+                out[tag] = local(sched)
+                out[ez] = local(at)
         return out
 
     def reply(r):
-        calls.append(r.url.path.rsplit("/", 1)[-1])
-        if r.url.path.endswith(("abfahrten", "ankuenfte")):
-            sched = leg["from"]["scheduledDeparture"] if r.url.path.endswith("abfahrten") else leg["to"]["scheduledArrival"]
-            return httpx.Response(200, json={"entries": [entry(r.url.params["ortExtId"], sched, journeyId="J1", gleis="5")]})
-        if r.url.path.endswith("fahrt"):
-            return httpx.Response(200, json={"zugName": "ICE 107", "cancelled": False, "halte": [
+        if r.url.path.endswith(("bahnhofstafel/abfahrt", "bahnhofstafel/ankunft")):
+            dep = r.url.path.endswith("abfahrt")
+            calls.append("abfahrt" if dep else "ankunft")
+            eva = body_of(r)["ursprungsBahnhofId"].split("L=")[1].split("@")[0]
+            sched = leg["from"]["scheduledDeparture"] if dep else leg["to"]["scheduledArrival"]
+            return httpx.Response(200, json={
+                "bahnhofstafelAbfahrtPositionen" if dep else "bahnhofstafelAnkunftPositionen": [
+                    entry(eva, sched, dep=dep, zuglaufId="J1", gleis="5"),
+                ],
+            })
+        if "/zuglauf/" in r.url.path:
+            calls.append("zuglauf")
+            return httpx.Response(200, json={"mitteltext": "ICE 107", "cancelled": False, "halte": [
                 halt(leg["from"], 0, 11),
                 halt(small, 12, 12),
                 halt(leg["to"], 8, 0),
@@ -232,7 +269,7 @@ def test_live_uses_bahn_de_delays_and_platforms(client, monkeypatch):
         assert live["sources"]["transitous"]["from"]["delay"] == 0
         assert live["sources"]["transitous"]["from"]["track"] == "4"
         assert "_transitous" not in live
-    assert calls.count("fahrt") == 1
+    assert calls.count("zuglauf") == 1
 
 
 def ts_iso(s):

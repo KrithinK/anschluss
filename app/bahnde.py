@@ -1,13 +1,19 @@
-"""bahn.de's own journey API: live platforms, notices and expected occupancy without a key.
+"""DB's own live data: platforms, notices and expected occupancy without a key.
 
-Unofficial and rate limited. If it blocks requests or has no data, callers fall back to the other sources.
+bahn.de's website API blocks Python and Chrome TLS fingerprints with OPS_BLOCKED.
+The DB Navigator app backend (Vendo) serves the same data and accepts the Firefox
+TLS profile. Unofficial and rate limited; if it blocks requests or has no data,
+callers fall back to the other sources.
 """
 import asyncio
+import json
 import logging
 import os
 import re
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -16,12 +22,15 @@ from curl_cffi.requests import AsyncSession, RequestsError
 from .features import train_number
 
 log = logging.getLogger("app")
-API = "https://int.bahn.de/web/api/"
+API = "https://app.services-bahn.de/mob/"
 BERLIN = ZoneInfo("Europe/Berlin")
 PER_MINUTE = 50
 AHEAD = timedelta(hours=15)
 BOARD_TTL, TRIP_TTL = 60, 45
-PRODUCTS = ("ICE", "EC_IC", "IR", "REGIONAL", "SBAHN")
+PRODUCTS = ("HOCHGESCHWINDIGKEITSZUEGE", "INTERCITYUNDEUROCITYZUEGE", "INTERREGIOUNDSCHNELLZUEGE",
+            "NAHVERKEHRSONSTIGEZUEGE", "SBAHNEN")
+BOARD_TYPE = "application/x.db.vendo.mob.bahnhofstafeln.v2+json"
+TRIP_TYPE = "application/x.db.vendo.mob.zuglauf.v2+json"
 OCCUPANCY = {0: "none", 1: "low", 2: "medium", 3: "high", 4: "very high"}
 
 
@@ -58,16 +67,35 @@ def occupancy(items):
     return out
 
 
+def cancelled(item, *groups):
+    if any(item.get(k) for k in ("cancelled", "canceled", "journeyCancelled", "originCancelled",
+                                 "destinationCancelled", "cancelledDeparture", "cancelledArrival")):
+        return True
+    return any("entfällt" in t or "fällt aus" in t or "cancelled" in t.lower() for t in notes(*groups))
+
+
 def read_board(data):
+    if not isinstance(data, dict):
+        return []
+    entries = (data.get("bahnhofstafelAbfahrtPositionen") or data.get("bahnhofstafelAnkunftPositionen")
+               or data.get("entries") or [])
     out = []
-    for e in (data or {}).get("entries") or []:
-        vm = e.get("verkehrmittel") or {}
-        name = vm.get("name") or vm.get("mittelText") or ""
-        if not name or not e.get("journeyId"):
+    for e in entries:
+        if not isinstance(e, dict):
             continue
-        out.append({"journeyId": e["journeyId"], "name": name, "number": train_number(name) or "",
-                    "sched": stamp(e.get("zeit")), "real": stamp(e.get("ezZeit")),
-                    "planned": e.get("gleis"), "messages": notes(e.get("meldungen"))})
+        name = e.get("mitteltext") or e.get("kurztext") or ""
+        jid = e.get("zuglaufId") or e.get("journeyId")
+        sched = stamp(e.get("abgangsDatum") or e.get("ankunftsDatum") or e.get("zeit"))
+        if not name or not jid or not sched:
+            continue
+        msgs = notes(e.get("echtzeitNotizen"), e.get("himNotizen"), e.get("meldungen"))
+        out.append({"journeyId": jid, "name": name,
+                    "number": train_number(name) or str(e.get("zugnummer") or ""),
+                    "sched": sched,
+                    "real": stamp(e.get("ezAbgangsDatum") or e.get("ezAnkunftsDatum") or e.get("ezZeit")),
+                    "planned": e.get("gleis") or e.get("plattform"),
+                    "messages": msgs,
+                    "cancelled": cancelled(e, e.get("echtzeitNotizen"), e.get("himNotizen"), e.get("meldungen"))})
     return out
 
 
@@ -76,18 +104,28 @@ def read_trip(data):
         return None
     stops = []
     for h in data["halte"]:
-        dep, arr = h.get("abfahrt") or {}, h.get("ankunft") or {}
+        if not isinstance(h, dict):
+            continue
+        ort = h.get("ort") or {}
+        msgs = notes(h.get("echtzeitNotizen"), h.get("himNotizen"), h.get("risNotizen"), h.get("priorisierteMeldungen"))
+        planned = h.get("gleis") or h.get("plattform")
         stops.append({
-            "name": h.get("name") or "", "eva": str(h.get("extId") or ""),
-            "planned": h.get("gleis"), "actual": h.get("ezGleis") or h.get("gleis"),
-            "cancelled": bool(h.get("cancelled") or h.get("cancelledDeparture") or h.get("cancelledArrival")),
-            "depSched": stamp(dep.get("sollzeit")), "arrSched": stamp(arr.get("sollzeit")),
-            "depReal": stamp(dep.get("echtzeit")), "arrReal": stamp(arr.get("echtzeit")),
-            "occupancy": occupancy(h.get("auslastungsmeldungen")),
-            "messages": notes(h.get("priorisierteMeldungen"), h.get("risNotizen")),
+            "name": ort.get("name") or h.get("name") or "",
+            "eva": str(ort.get("evaNr") or h.get("extId") or ""),
+            "planned": planned, "actual": h.get("ezGleis") or planned,
+            "cancelled": cancelled(h, h.get("echtzeitNotizen"), h.get("himNotizen"), h.get("risNotizen"),
+                                   h.get("priorisierteMeldungen")),
+            "depSched": stamp(h.get("abgangsDatum")), "arrSched": stamp(h.get("ankunftsDatum")),
+            "depReal": stamp(h.get("ezAbgangsDatum")), "arrReal": stamp(h.get("ezAnkunftsDatum")),
+            "occupancy": occupancy(h.get("auslastungsInfos") or h.get("auslastungsmeldungen")),
+            "messages": msgs,
         })
-    return {"name": data.get("zugName") or "", "cancelled": bool(data.get("cancelled")),
-            "messages": notes(data.get("priorisierteMeldungen"), data.get("risNotizen")), "stops": stops}
+    return {"name": data.get("mitteltext") or data.get("kurztext") or data.get("zugName") or "",
+            "cancelled": cancelled(data, data.get("echtzeitNotizen"), data.get("himNotizen"),
+                                   data.get("risNotizen"), data.get("priorisierteMeldungen")),
+            "messages": notes(data.get("echtzeitNotizen"), data.get("himNotizen"),
+                              data.get("risNotizen"), data.get("priorisierteMeldungen")),
+            "stops": stops}
 
 
 def find_halt(trip, evas, when, dep, planned=None):
@@ -107,13 +145,23 @@ def find_halt(trip, evas, when, dep, planned=None):
 
 
 class _Session:
-    """libcurl through curl_cffi, because bahn.de refuses Python's TLS fingerprint (OPS_BLOCKED)."""
+    """libcurl through curl_cffi with a Firefox TLS profile.
+
+    Akamai blocks Python's and Chrome's TLS fingerprints from bahn.de with
+    OPS_BLOCKED, but the DB Navigator (Vendo) API accepts the Firefox profile.
+    """
 
     def __init__(self, headers):
-        self.http, self.headers = AsyncSession(), headers
+        self.http, self.headers = AsyncSession(impersonate="firefox"), headers
 
-    async def get(self, path, params=None):
-        return await self.http.get(API + path, params=params, headers=self.headers, timeout=12)
+    def _merged(self, headers):
+        return {**self.headers, **(headers or {})}
+
+    async def get(self, path, params=None, headers=None):
+        return await self.http.get(API + path, params=params, headers=self._merged(headers), timeout=12)
+
+    async def post(self, path, json=None, headers=None):
+        return await self.http.post(API + path, json=json, headers=self._merged(headers), timeout=12)
 
     async def aclose(self):
         await self.http.close()
@@ -123,14 +171,18 @@ class BahnDE:
     def __init__(self):
         self.on = os.getenv("BAHN_DE", "1") != "0"
         # bahn.de's edge blocks a User-Agent with a parenthesised contact URL as a bot.
-        headers = {"Accept": "application/json", "Content-Type": "application/json",
-                   "User-Agent": "db-delay-app/0.1",
+        headers = {"Accept-Language": "de-DE", "User-Agent": "db-delay-app/0.1",
                    "Origin": "https://www.bahn.de", "Referer": "https://www.bahn.de/"}
         self.client = _Session(headers)
         self.cache, self.locks, self.sent, self.quiet_until = {}, {}, [], 0.0
 
-    async def _get(self, path, ttl, read, params):
-        key = (path, tuple(params))
+    @staticmethod
+    def _headers(content_type):
+        return {"Accept": content_type, "Content-Type": content_type,
+                "X-Correlation-ID": f"{uuid.uuid4()}_{uuid.uuid4()}"}
+
+    async def _request(self, method, path, ttl, read, *, params=None, body=None, headers=None):
+        key = (path, json.dumps(body, sort_keys=True, ensure_ascii=False) if body is not None else tuple(params or ()))
         async with self.locks.setdefault(key, asyncio.Lock()):
             hit, now = self.cache.get(key), time.time()
             if hit and now < hit[0]:
@@ -140,8 +192,11 @@ class BahnDE:
                 return hit[1] if hit else None
             self.sent.append(now)
             try:
-                r = await self.client.get(path, params=params)
-                if r.status_code in (403, 429):
+                if method == "POST":
+                    r = await self.client.post(path, json=body, headers=headers)
+                else:
+                    r = await self.client.get(path, params=params, headers=headers)
+                if r.status_code in (403, 429, 452):
                     self.quiet_until = now + 120
                     log.warning("bahn.de declined requests (%s); pausing for two minutes", r.status_code)
                 r.raise_for_status()
@@ -159,13 +214,15 @@ class BahnDE:
         """Entries leaving from (or arriving at) a station around the given time."""
         local = when.astimezone(BERLIN)
         at = local - timedelta(minutes=5)  # the board starts a little before the query to include early entries
-        params = [("ortExtId", str(eva)), ("ortId", f"A=1@L={eva}@"), ("datum", at.strftime("%Y-%m-%d")), ("zeit", at.strftime("%H:%M:%S"))]
-        params += [("verkehrsmittel[]", m) for m in PRODUCTS]
-        data = await self._get("reiseloesung/" + ("abfahrten" if dep else "ankuenfte"), BOARD_TTL, read_board, params)
+        body = {"anfragezeit": at.strftime("%H:%M"), "datum": at.strftime("%Y-%m-%d"),
+                "ursprungsBahnhofId": f"A=1@L={eva}@", "verkehrsmittel": list(PRODUCTS)}
+        data = await self._request("POST", "bahnhofstafel/" + ("abfahrt" if dep else "ankunft"),
+                                   BOARD_TTL, read_board, body=body, headers=self._headers(BOARD_TYPE))
         return data or []
 
     async def trip(self, journey_id):
-        return await self._get("reiseloesung/fahrt", TRIP_TTL, read_trip, [("journeyId", journey_id), ("poly", "false")])
+        return await self._request("GET", "zuglauf/" + quote(journey_id, safe=""), TRIP_TTL, read_trip,
+                                   headers=self._headers(TRIP_TYPE))
 
     async def stop(self, evas, short, when, dep):
         """Platforms, occupancy and notices of a train at a station, or None."""
@@ -201,7 +258,8 @@ class BahnDE:
                 "track": label(actual), "schedTrack": label(planned), "sched": sched, "real": real,
                 "delay": round((real - sched).total_seconds() / 60) if real and sched else None,
                 "occupancy": h["occupancy"], "stops": trip["stops"],
-                "messages": notes(h["messages"], trip.get("messages"), found.get("messages")), "cancelled": bool(trip.get("cancelled") or h["cancelled"])}
+                "messages": notes(h["messages"], trip.get("messages"), found.get("messages")),
+                "cancelled": bool(trip.get("cancelled") or h["cancelled"] or found.get("cancelled"))}
 
     async def fill(self, legs):
         """Look up rail leg ends. Returns the matches by (leg id, end); does not change the legs."""
