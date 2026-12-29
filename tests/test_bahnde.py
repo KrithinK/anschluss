@@ -285,6 +285,38 @@ def test_bahn_de_keeps_contact_out_of_user_agent(monkeypatch):
         asyncio.run(b.client.aclose())
 
 
+def test_bahn_de_matches_regional_train_by_zugnummer(monkeypatch):
+    monkeypatch.setenv("BAHN_DE", "1")
+    when = (datetime.now(timezone.utc) + timedelta(hours=1)).replace(second=0, microsecond=0)
+
+    def reply(r):
+        if r.url.path.endswith("/bahnhofstafel/abfahrt"):
+            return httpx.Response(200, json={"bahnhofstafelAbfahrtPositionen": [
+                entry("8000309", when, gleis="5", zuglaufId="RB17J", mitteltext="RB17", zugnummer="84334"),
+            ]})
+        if "/zuglauf/" in r.url.path:
+            return httpx.Response(200, json={"mitteltext": "RB17", "halte": [
+                {"ort": {"evaNr": "8000309", "name": "Regensburg Hbf"}, "gleis": "5", "abgangsDatum": local(when)},
+                {"ort": {"evaNr": "8000183", "name": "Ingolstadt Hbf"}, "gleis": "5", "ankunftsDatum": local(when + timedelta(hours=1))},
+            ]})
+        return httpx.Response(404)
+
+    async def go():
+        b = BahnDE()
+        await b.client.aclose()
+        b.client = httpx.AsyncClient(base_url="https://x.test/", transport=httpx.MockTransport(reply))
+        try:
+            hit = await b.stop(["8000309"], "084334", when, True)
+            bp = await b.board_platform(["8000309"], "084334", when, True)
+            return hit, bp
+        finally:
+            await b.client.aclose()
+
+    hit, bp = asyncio.run(go())
+    assert hit and hit["track"] == "5" and hit["schedTrack"] == "5"
+    assert bp == ("5", "5")
+
+
 def test_bahn_de_can_be_disabled(monkeypatch):
     monkeypatch.setenv("BAHN_DE", "0")
     b = BahnDE()

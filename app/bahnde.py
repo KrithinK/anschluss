@@ -89,11 +89,16 @@ def read_board(data):
         if not name or not jid or not sched:
             continue
         msgs = notes(e.get("echtzeitNotizen"), e.get("himNotizen"), e.get("meldungen"))
+        planned = e.get("gleis") or e.get("plattform")
+        actual = e.get("ezGleis") or e.get("ezPlattform") or planned
+        znum = train_number(str(e.get("zugnummer") or e.get("verkehrsmittelNummer") or ""))
+        lnum = train_number(name)
         out.append({"journeyId": jid, "name": name,
-                    "number": train_number(name) or str(e.get("zugnummer") or ""),
+                    "number": znum or lnum or "",
+                    "line": lnum or "",
                     "sched": sched,
                     "real": stamp(e.get("ezAbgangsDatum") or e.get("ezAnkunftsDatum") or e.get("ezZeit")),
-                    "planned": e.get("gleis") or e.get("plattform"),
+                    "planned": planned, "actual": actual,
                     "messages": msgs,
                     "cancelled": cancelled(e, e.get("echtzeitNotizen"), e.get("himNotizen"), e.get("meldungen"))})
     return out
@@ -235,23 +240,24 @@ class BahnDE:
         num = train_number(short)
         if not num:
             return None
-        found = None
-        for eva in evas[:2]:
-            hits = [e for e in await self.board(eva, when, dep)
-                    if e["number"] == num and e["sched"] and abs((e["sched"] - when).total_seconds()) <= 10 * 60]
-            if hits:
-                found = min(hits, key=lambda e: abs((e["sched"] - when).total_seconds()))
-                break
+        found = await self._match_board(evas, num, when, dep)
         if not found:
             return None
         trip = await self.trip(found["journeyId"])
-        if not trip:
-            return None
-        h = find_halt(trip, evas, when, dep, found.get("planned"))
+        h = find_halt(trip, evas, when, dep, found.get("planned")) if trip else None
         if not h:
-            return None
+            planned = found.get("planned")
+            actual = found.get("actual") or planned
+            if not actual:
+                return None
+            sched, real = found["sched"], found.get("real")
+            return {"journeyId": found["journeyId"], "name": found["name"] or short,
+                    "track": label(actual), "schedTrack": label(planned), "sched": sched, "real": real,
+                    "delay": round((real - sched).total_seconds() / 60) if real and sched else None,
+                    "occupancy": {}, "stops": [], "messages": found.get("messages") or [],
+                    "cancelled": bool(found.get("cancelled"))}
         planned = h["planned"] or found.get("planned")
-        actual = h["actual"] or planned
+        actual = h["actual"] or found.get("actual") or planned
         sched = h["depSched"] if dep else h["arrSched"]
         real = (h["depReal"] if dep else h["arrReal"]) or (found.get("real") if sched else None)
         return {"journeyId": found["journeyId"], "name": found["name"] or trip.get("name") or short,
@@ -261,6 +267,46 @@ class BahnDE:
                 "messages": notes(h["messages"], trip.get("messages"), found.get("messages")),
                 "cancelled": bool(trip.get("cancelled") or h["cancelled"] or found.get("cancelled"))}
 
+    async def _match_board(self, evas, num, when, dep):
+        for eva in evas[:2]:
+            entries = await self.board(eva, when, dep)
+            hits = [e for e in entries
+                    if e["number"] == num and e["sched"] and abs((e["sched"] - when).total_seconds()) <= 10 * 60]
+            if not hits:
+                hits = [e for e in entries
+                        if e.get("line") == num and e["sched"] and abs((e["sched"] - when).total_seconds()) <= 2 * 60]
+            if hits:
+                return min(hits, key=lambda e: abs((e["sched"] - when).total_seconds()))
+        return None
+
+    async def board_platform(self, evas, short, when, dep=True):
+        """Fast board-only platform lookup (no zuglauf request) for search results."""
+        if not self.on or not short or not evas:
+            return None
+        when = when if when.tzinfo else when.replace(tzinfo=BERLIN)
+        now = datetime.now(timezone.utc)
+        if not now - timedelta(hours=2) < when < now + AHEAD:
+            return None
+        num = train_number(short)
+        if not num:
+            return None
+        # Bucket to 10-min board window so multiple search results from the same station share one call.
+        local = when.astimezone(BERLIN)
+        bucket = local.replace(minute=(local.minute // 10) * 10, second=0, microsecond=0)
+        for eva in evas[:2]:
+            entries = await self.board(eva, bucket, dep)
+            hits = [e for e in entries
+                    if e["number"] == num and e["sched"] and abs((e["sched"] - when).total_seconds()) <= 10 * 60]
+            if not hits:
+                hits = [e for e in entries
+                        if e.get("line") == num and e["sched"] and abs((e["sched"] - when).total_seconds()) <= 2 * 60]
+            if hits:
+                best = min(hits, key=lambda e: abs((e["sched"] - when).total_seconds()))
+                actual = best.get("actual") or best.get("planned")
+                if actual:
+                    return label(actual), label(best.get("planned"))
+        return None
+
     async def fill(self, legs):
         """Look up rail leg ends. Returns the matches by (leg id, end); does not change the legs."""
         if not self.on:
@@ -269,7 +315,7 @@ class BahnDE:
         async def one(leg, k):
             s = leg[k]
             when = datetime.fromisoformat(s["sched"].replace("Z", "+00:00"))
-            return (id(leg), k), await self.stop(s.get("evas") or [], leg["short"], when, k == "from")
+            return (id(leg), k), await self.stop(s.get("evas") or [], leg["short"] or leg.get("name", ""), when, k == "from")
 
         pairs = await asyncio.gather(*(one(l, k) for l in legs if l.get("rail") for k in ("from", "to")))
         return {key: hit for key, hit in pairs if hit}

@@ -314,7 +314,28 @@ async def search(frm: str = Query(alias="from"), to: str = Query(), when: dateti
     except Upstream as e:
         raise HTTPException(502, str(e))
     await S["w"].load([(l[k]["lat"], l[k]["lon"]) for i in r.get("itineraries", []) for l in i["legs"] if is_rail(l) for k in ("from", "to")])
-    return {"trips": await asyncio.to_thread(rate, r.get("itineraries", [])), "next": r.get("nextPageCursor"), "previous": r.get("previousPageCursor")}
+    trips = await asyncio.to_thread(rate, r.get("itineraries", []))
+    await fill_search_platforms(trips)
+    return {"trips": trips, "next": r.get("nextPageCursor"), "previous": r.get("previousPageCursor")}
+
+
+async def fill_search_platforms(trips):
+    """Fill missing first-leg departure platforms on search results from the cached DB station board."""
+    bd = S.get("bd")
+    if not bd or not bd.on or not trips:
+        return
+    gaps = [t["legs"][0] for t in trips if t.get("legs") and t["legs"][0].get("rail") and not t["legs"][0]["from"].get("track")]
+    if not gaps:
+        return
+
+    async def one(leg):
+        s = leg["from"]
+        evas = S["p"].evas(s["lat"], s["lon"], s.get("stopId"))
+        got = await bd.board_platform(evas, leg["short"] or leg["name"], ts(s["sched"]), True)
+        if got:
+            s["track"], s["schedTrack"] = got
+
+    await asyncio.gather(*(one(l) for l in gaps), return_exceptions=True)
 
 
 def near(a, b, limit=0.006):
@@ -528,16 +549,16 @@ def merge_bahn(stops, hits):
     for s in stops:
         s = dict(s)
         sd, sa = ts(s.get("scheduledDeparture")), ts(s.get("scheduledArrival"))
-        h = next((h for h in halts if close(sd, h.get("depSched"))), None) if sd else next((h for h in halts if close(sa, h.get("arrSched"))), None)
+        h = (next((h for h in halts if close(sd, h.get("depSched"))), None) if sd else None) or (next((h for h in halts if close(sa, h.get("arrSched"))), None) if sa else None)
         if h:
             if h.get("depReal"):
                 s["departure"] = h["depReal"].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             if h.get("arrReal"):
                 s["arrival"] = h["arrReal"].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             if h.get("actual"):
-                s["track"] = h["actual"]
+                s["track"] = label(h["actual"])
             if h.get("planned"):
-                s["scheduledTrack"] = h["planned"]
+                s["scheduledTrack"] = label(h["planned"])
             if h.get("cancelled"):
                 s["cancelled"] = True
         out.append(s)
@@ -599,7 +620,7 @@ async def bahn_hits(legs):
     async def one(i, leg, k):
         s = leg.frm if k == "from" else leg.to
         evas = S["p"].evas(s.lat, s.lon, s.stopId)
-        return (i, k), await bd.stop(evas, leg.short, ts(s.sched), k == "from")
+        return (i, k), await bd.stop(evas, leg.short or leg.name, ts(s.sched), k == "from")
 
     pairs = await asyncio.gather(*(one(i, l, k) for i, l in enumerate(legs) if l.rail for k in ("from", "to")), return_exceptions=True)
     out = {}
