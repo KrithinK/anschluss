@@ -44,6 +44,31 @@ def test_addresses(client, monkeypatch):
     assert main.point_of(got[0]["id"])["door"] and main.point_of("48.85000,2.35000") is None and main.point_of("8000096")["name"] == "Stuttgart Hbf"
 
 
+def test_bus_stops_and_current_address(client, monkeypatch):
+    async def geocode(_):
+        return [
+            {"type": "STOP", "name": "OTH Regensburg", "lat": 49.0029, "lon": 12.0942, "country": "DE", "modes": ["BUS"], "areas": [{"name": "Regensburg", "default": True}]},
+            {"type": "STOP", "name": "Marienplatz", "lat": 48.1372, "lon": 11.5754, "country": "DE", "modes": ["SUBWAY"], "areas": [{"name": "München", "default": True}]},
+        ]
+
+    async def reverse_geocode(lat, lon):
+        return [
+            {"type": "PLACE", "name": "Altstadt", "lat": lat, "lon": lon, "country": "DE", "areas": [{"name": "München", "default": True}]},
+            {"type": "ADDRESS", "name": "Marienplatz 11", "lat": lat, "lon": lon, "country": "DE", "areas": [{"name": "München", "default": True}]},
+        ]
+
+    monkeypatch.setattr(main.S["t"], "geocode", geocode)
+    monkeypatch.setattr(main.S["t"], "reverse_geocode", reverse_geocode)
+
+    stops = client.get("/api/places", params={"q": "OTH"}).json()
+    assert stops[0]["kind"] == "bus" and "OTH Regensburg" in stops[0]["name"]
+    assert stops[1]["kind"] == "subway"
+
+    here = client.get("/api/here", params={"lat": 48.13715, "lon": 11.57612}).json()
+    assert here == {"id": "48.13715,11.57612", "name": "Marienplatz 11, München", "kind": "address"}
+    assert client.get("/api/here", params={"lat": 48.85, "lon": 2.35}).status_code == 400
+
+
 def test_door_to_door(client, monkeypatch):
     t = datetime.now(timezone.utc) + timedelta(hours=2)
     at = lambda n, m, lat=50.943, lon=6.958: {"name": n, "lat": lat, "lon": lon, "stopId": None, "track": None, **{k: iso(t + timedelta(minutes=m)) for k in ("departure", "scheduledDeparture", "arrival", "scheduledArrival")}}

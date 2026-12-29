@@ -1,5 +1,5 @@
 // Network first, so updates show up at once. Fonts and the map library never change, so those come from the cache.
-const C = 'v10';
+const C = 'v11';
 const SHELL = ['/', '/style.css?v=2', '/app.js?v=2', '/parts.js?v=2', '/map.js?v=2', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/apple-touch-icon.png', '/fonts/archivo.woff2'];
 self.addEventListener('install', e => {
   self.skipWaiting();

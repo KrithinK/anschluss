@@ -152,7 +152,8 @@ const choice = (kind, name, title, all, now) => `<fieldset class="seg fit"><lege
 const ticketPick = () => choice('ticket', 'ticket', 'My ticket', TICKETS, mine.ticket);
 const networkPick = key => choice('network', 'network' + key, 'My mobile network', {'': 'All', ...NETS}, mine.network ?? '');
 const ticketSay = () => ({d: 'Regional trains, plus the few IC and ICE sections open to it.'})[mine.ticket] ?? '';
-let metaInfo = null, nearbyStations = null, nearbyState = '';
+let metaInfo = null, currentAddress = null, hereState = '';
+const STOP_KINDS = {bus: 'Bus stop', tram: 'Tram stop', subway: 'U-Bahn', ferry: 'Ferry', stop: 'Local stop'};
 const HUBS = [
   {id: '8011160', name: 'Berlin Hauptbahnhof'}, {id: '8000261', name: 'München Hbf'},
   {id: '8000105', name: 'Frankfurt (Main) Hbf'}, {id: '8002549', name: 'Hamburg Hbf'},
@@ -443,7 +444,7 @@ const form = () => `<form id="form" autocomplete="off" class="ticket">
   <button class="btn main" id="find"><span>Find trains</span>${icon('later')}</button><p class="error" id="formerr" role="alert"></p></form>`;
 
 function drawHome() {
-  $('#head').innerHTML = `<div class="hero"><div class="say1"><div class="live-pill"><i></i><span id="berlin-clock">${berlinClockText()}</span></div><h1><span>Will you</span> <span>make the</span> <span class="wide">connection?</span></h1><p>Delay odds for every change, live tracking minute by minute, and mobile signal along the tracks.</p></div>${form()}</div>${tracks()}`;
+  $('#head').innerHTML = `<div class="hero"><div class="say1"><div class="live-pill"><i></i><span id="berlin-clock">${berlinClockText()}</span></div><h1>Where to?</h1><p>Live German trains, connection odds &amp; trackside signal.</p></div>${form()}</div>${tracks()}`;
   wireForm();
   drawHomeMain();
 }
@@ -458,10 +459,10 @@ function drawHomeMain() {
   const leftSec = routes.length
     ? `<section><div class="sec-head"><h2>Starred routes</h2><a class="link" href="#/trips">Manage</a></div><div class="route-grid">${routes.slice(0, 6).map(routeRow).join('')}</div></section>`
     : `<section><div class="sec-head"><h2>Popular connections</h2></div><div class="route-grid">${POPULAR_ROUTES.map(popRow).join('')}</div></section>`;
-  const nearbyBody = nearbyStations?.length
-    ? `<div class="nearby-list">${nearbyStations.map((s, i) => `<button class="nearby-item" data-near-pick="${i}"><span>${esc(s.name)}</span><small>${s.km} km</small></button>`).join('')}</div>`
-    : `<p class="fine">${esc(nearbyState || 'Find the closest German stations to start a trip from right where you are.')}</p>`;
-  const rightSec = `<section class="nearby-card"><div class="nearby-head"><h2>${icon('locate')}Stations near you</h2><button class="btn" data-act="find-nearby">${nearbyStations ? 'Refresh' : 'Locate'}</button></div>${nearbyBody}</section>`;
+  const hereBody = currentAddress
+    ? `<div class="nearby-list"><button class="nearby-item" data-act="start-here"><span>${esc(currentAddress.name)}</span><small>Start here</small></button></div>`
+    : `<p class="fine">${esc(hereState || 'Start door-to-door right from your current street address, including bus and tram stops.')}</p>`;
+  const rightSec = `<section class="nearby-card"><div class="nearby-head"><h2>${icon('locate')}Current location</h2><button class="btn ${currentAddress ? '' : 'main'}" data-act="use-here">${currentAddress ? 'Refresh' : 'Use address'}</button></div>${hereBody}</section>`;
   const modelSay = metaInfo?.data_until ? `Trained on DB runs up to ${metaInfo.data_until}` : 'Trained on real Deutsche Bahn runs';
   const netSay = mine.network ? `${NETS[mine.network]} coverage map` : 'All 4 German networks combined';
   const pwaCardText = installPrompt ? 'Ready to install on this device — tap to add Anschluss to your home screen.' : sync.key ? syncStatusLine() : 'Turn on account-free sync or install as an app in Settings.';
@@ -481,9 +482,29 @@ function drawHomeMain() {
     + pulse + '</div>';
   if (live) refreshActiveTrip(live.trip);
 }
-/* Two white ICE-style trains with DB Red stripes and one traveller changing between them */
-const tracks = () => `<svg class="tracks" viewBox="0 0 1200 170" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><g class="lines"><path d="M-20 50H1220M-20 120H1220M760 50l70 70M250 120l70-70"/><path class="deck" d="M470 85H730"/></g>
-  <g class="t1"><rect x="-262" y="37" width="250" height="26" rx="13"/><path d="M-240 50h196" /></g><g class="t2"><rect x="475" y="107" width="250" height="26" rx="13"/><path d="M497 120h196"/></g><circle class="me" cx="600" cy="50" r="9"/></svg>`;
+/* Streamlined ICE trains with overhead catenary, station canopy, animated signal & transferring traveller */
+const tracks = () => `<svg class="tracks" viewBox="0 0 1200 190" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+  <defs><linearGradient id="ice-beam" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#fff7b8" stop-opacity=".62"/><stop offset="100%" stop-color="#fff7b8" stop-opacity="0"/></linearGradient></defs>
+  <g class="masts"><path d="M110 14V176M380 14V176M820 14V176M1090 14V176M96 22H124M366 22H394M806 22H834M1076 22H1104"/></g>
+  <g class="catenary"><path d="M-20 26Q45 36 110 26Q245 40 380 26Q600 44 820 26Q955 40 1090 26Q1155 36 1220 26M-20 40H1220M-20 118H1220"/></g>
+  <g class="lines"><path d="M-20 66H1220M-20 142H1220M790 66l76 76M220 142l76-76"/><path class="deck" d="M445 104H755"/></g>
+  <path class="roof" d="M465 92L482 82H718L735 92Z"/>
+  <rect class="sign" x="572" y="96" width="56" height="16" rx="4"/><text class="sign-txt" x="600" y="107.5">Gl. 4 · 5</text>
+  <rect class="sig-post" x="786" y="108" width="16" height="30" rx="5"/><circle class="sig-r" cx="794" cy="117" r="3.8"/><circle class="sig-g" cx="794" cy="129" r="3.8"/>
+  <g class="t1">
+    <polygon fill="url(#ice-beam)" points="14,61 72,51 72,81 14,71"/>
+    <path class="ice-body" d="M-282 54H-8C4 54 15 60 15 66C15 72 4 78-8 78H-282C-290 78-295 73-295 66C-295 59-290 54-282 54Z"/>
+    <rect class="ice-stripe" x="-290" y="65.5" width="298" height="3.5" rx="1.5"/>
+    <g class="ice-win"><rect x="-278" y="57.5" width="26" height="5.5" rx="2"/><rect x="-244" y="57.5" width="26" height="5.5" rx="2"/><rect x="-210" y="57.5" width="26" height="5.5" rx="2"/><rect x="-170" y="57.5" width="26" height="5.5" rx="2"/><rect x="-136" y="57.5" width="26" height="5.5" rx="2"/><rect x="-102" y="57.5" width="26" height="5.5" rx="2"/><rect x="-62" y="57.5" width="26" height="5.5" rx="2"/><path d="M-28 57.5H-8C-1 57.5 4 60 6 63H-28Z"/></g>
+  </g>
+  <g class="t2">
+    <polygon fill="url(#ice-beam)" points="754,137 812,127 812,157 754,147"/>
+    <path class="ice-body" d="M458 130H732C744 130 755 136 755 142C755 148 744 154 732 154H458C450 154 445 149 445 142C445 135 450 130 458 130Z"/>
+    <rect class="ice-stripe" x="450" y="141.5" width="298" height="3.5" rx="1.5"/>
+    <g class="ice-win"><rect x="462" y="133.5" width="26" height="5.5" rx="2"/><rect x="496" y="133.5" width="26" height="5.5" rx="2"/><rect x="530" y="133.5" width="26" height="5.5" rx="2"/><rect x="570" y="133.5" width="26" height="5.5" rx="2"/><rect x="604" y="133.5" width="26" height="5.5" rx="2"/><rect x="638" y="133.5" width="26" height="5.5" rx="2"/><rect x="678" y="133.5" width="26" height="5.5" rx="2"/><path d="M712 133.5H732C739 133.5 744 136 746 139H712Z"/></g>
+  </g>
+  <circle class="me" cx="600" cy="66" r="8.5"/>
+</svg>`;
 
 function wireForm() {
   $('#swap').onclick = () => { [picked.from, picked.to] = [picked.to, picked.from]; refreshFormFields(); if (!still.matches) $('#swap svg').animate([{rotate: '0deg'}, {rotate: '180deg'}], {duration: 380, easing: 'cubic-bezier(.3,1.4,.5,1)'}); };
@@ -497,28 +518,30 @@ function wireForm() {
   };
 }
 
-function findNearby(onDone) {
+function findCurrentAddress(onDone) {
   if (!navigator.geolocation || !isSecureContext) {
     const msg = 'Your browser only shares your location on a secure (https) page.';
-    if (onDone) onDone(null, msg); else { nearbyState = msg; drawHomeMain(); }
+    if (onDone) onDone(null, msg); else { hereState = msg; drawHomeMain(); }
     return;
   }
-  if (!onDone) { nearbyState = 'Looking for stations near you…'; drawHomeMain(); }
+  if (!onDone) { hereState = 'Finding your current address…'; drawHomeMain(); }
   navigator.geolocation.getCurrentPosition(async p => {
     try {
-      const list = await api(`/api/nearest?lat=${p.coords.latitude}&lon=${p.coords.longitude}`);
-      if (!list.length) {
-        const msg = 'No station found near you in Germany.';
-        if (onDone) onDone(null, msg); else { nearbyState = msg; drawHomeMain(); }
-        return;
+      const place = await api(`/api/here?lat=${p.coords.latitude}&lon=${p.coords.longitude}`);
+      currentAddress = place; hereState = '';
+      if (onDone) onDone(place, '');
+      else {
+        picked.from = cleanPlace(place);
+        if (picked.to && picked.to.id === picked.from.id) delete picked.to;
+        refreshFormFields();
+        if (S.view === 'home') drawHomeMain();
+        openPicker('to');
       }
-      nearbyStations = list; nearbyState = '';
-      if (onDone) onDone(list, ''); else if (S.view === 'home') drawHomeMain();
-    } catch (e) { if (onDone) onDone(null, e.message); else { nearbyState = e.message; drawHomeMain(); } }
+    } catch (e) { if (onDone) onDone(null, e.message); else { hereState = e.message; drawHomeMain(); } }
   }, () => {
-    const msg = 'Location is not available. Search by name instead.';
-    if (onDone) onDone(null, msg); else { nearbyState = msg; drawHomeMain(); }
-  }, {timeout: 9000, maximumAge: 12e4});
+    const msg = 'Location is not available. Search by name or address instead.';
+    if (onDone) onDone(null, msg); else { hereState = msg; drawHomeMain(); }
+  }, {timeout: 9000, maximumAge: 6e4});
 }
 
 /* Full-page place picker modal: replaces inline dropdown & avoids ugly mobile auto-scroll */
@@ -533,10 +556,10 @@ function recentPlaces() {
 }
 function openPicker(mode) {
   const title = mode === 'from' ? 'Where from?' : mode === 'to' ? 'Where to?' : 'Star a place';
-  pickState = {mode, q: '', hits: [], spots: [], near: nearbyStations || [], nearMsg: '', at: -1, seq: 0, wait: 0, later: 0, flat: []};
+  pickState = {mode, q: '', hits: [], spots: [], hereMsg: '', at: -1, seq: 0, pseq: 0, wait: 0, later: 0, busyS: false, busyP: false, flat: []};
   pickModal.innerHTML = `<div class="pick-head">
     <div class="pick-top"><button type="button" class="icon" data-pick-close aria-label="Close">${icon('back')}</button><h2 id="pick-title">${esc(title)}</h2></div>
-    <div class="pick-search">${icon('search')}<input id="pick-q" type="search" placeholder="Search station or German address" autocomplete="off" enterkeyhint="search"><button type="button" class="icon" id="pick-clear" hidden aria-label="Clear search">${icon('x')}</button></div>
+    <div class="pick-search">${icon('search')}<input id="pick-q" type="search" placeholder="Search station, bus stop, or address" autocomplete="off" enterkeyhint="search"><button type="button" class="icon" id="pick-clear" hidden aria-label="Clear search">${icon('x')}</button></div>
   </div><div class="pick-body" id="pick-body"></div>`;
   pickModal.showModal();
   const input = $('#pick-q'), clr = $('#pick-clear');
@@ -544,17 +567,23 @@ function openPicker(mode) {
   drawPickBody();
   input.oninput = () => {
     const st = pickState; if (!st) return;
-    st.q = input.value.trim(); clr.hidden = !st.q; clearTimeout(st.wait); clearTimeout(st.later); st.spots = []; st.at = -1;
+    st.q = input.value.trim(); clr.hidden = !st.q; clearTimeout(st.wait); clearTimeout(st.later); st.spots = []; st.at = -1; st.busyS = false; st.busyP = false;
     if (st.q.length < 2) { st.hits = []; drawPickBody(); return; }
     const typed = st.q;
-    if (typed.length >= 5) st.later = setTimeout(async () => {
-      if (pickState !== st || st.q !== typed || st.hits[0]?.name.toLowerCase() === typed.toLowerCase()) return;
-      try { const p = await api('/api/places?q=' + encodeURIComponent(typed)); if (pickState === st && st.q === typed) { st.spots = p.filter(x => !st.hits.some(h => h.name === x.name)); drawPickBody(); } } catch {}
-    }, 420);
+    st.busyS = true;
     st.wait = setTimeout(async () => {
       const n = ++st.seq;
-      try { const h = await api('/api/stations?q=' + encodeURIComponent(typed)); if (pickState === st && n === st.seq) { st.hits = h; st.at = 0; drawPickBody(); } } catch {}
-    }, 110);
+      try { const h = await api('/api/stations?q=' + encodeURIComponent(typed)); if (pickState === st && n === st.seq) { st.hits = h; st.busyS = false; if (st.at < 0 && h.length) st.at = 0; drawPickBody(); } }
+      catch { if (pickState === st && n === st.seq) { st.busyS = false; drawPickBody(); } }
+    }, 100);
+    if (typed.length >= 3) {
+      st.busyP = true;
+      st.later = setTimeout(async () => {
+        const n = ++st.pseq;
+        try { const p = await api('/api/places?q=' + encodeURIComponent(typed)); if (pickState === st && n === st.pseq && st.q === typed) { st.spots = p; st.busyP = false; if (st.at < 0 && p.length) st.at = 0; drawPickBody(); } }
+        catch { if (pickState === st && n === st.pseq) { st.busyP = false; drawPickBody(); } }
+      }, 200);
+    }
     drawPickBody();
   };
   clr.onclick = () => { input.value = ''; input.dispatchEvent(new Event('input')); input.focus(); };
@@ -572,33 +601,33 @@ function drawPickBody() {
   const rowHtml = (p, sub = '') => {
     const idx = flat.length; flat.push(p);
     const starred = hasPlace(p.id), lbl = labelOf(p);
+    const ic = starred ? icon('fav').replace('class="i"', 'class="i fav-i"') : STOP_KINDS[p.kind] ? icon('bus') : p.kind ? icon('pin') : icon('stops');
     return `<div class="pick-row" role="option" aria-selected="${idx === st.at}" style="--n:${Math.min(idx, 10)}">
-      <button type="button" class="pick-go" data-pick-idx="${idx}">${starred ? icon('fav').replace('class="i"', 'class="i fav-i"') : p.kind ? icon('pin') : icon('stops')}<span class="txt"><strong>${lbl ? `<em class="lbl">${esc(lbl)}</em>` : ''}<span>${mark(p.name)}</span></strong>${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>
+      <button type="button" class="pick-go" data-pick-idx="${idx}">${ic}<span class="txt"><strong>${lbl ? `<em class="lbl">${esc(lbl)}</em>` : ''}<span>${mark(p.name)}</span></strong>${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>
       <button type="button" class="star-btn ${starred ? 'on' : ''}" data-pick-star="${idx}" aria-label="${starred ? 'Unstar' : 'Star'} ${esc(p.name)}">${icon('fav')}</button></div>`;
   };
   let html = '';
   if (q.length < 2) {
-    html += `<div class="pick-sec"><button type="button" class="pick-action" data-pick-near>${icon('locate')}<span>Use nearest station<small>${esc(st.nearMsg || (st.near.length ? 'Tap to refresh location' : 'Finds stations close to you'))}</small></span></button></div>`;
-    if (st.near.length) {
-      const items = st.near.filter(x => !seen.has(x.id) && seen.add(x.id));
-      if (items.length) html += `<div class="pick-sec"><h3>Near you</h3><div class="pick-list">${items.map(x => rowHtml(x, `${x.km} km away`)).join('')}</div></div>`;
-    }
+    html += `<div class="pick-sec"><button type="button" class="pick-action" data-pick-here>${icon('locate')}<span>Use current location<small>${esc(st.hereMsg || (currentAddress ? currentAddress.name : 'Uses your current street address directly'))}</small></span></button></div>`;
     const favs = places.filter(p => !q || p.name.toLowerCase().includes(ql) || (p.label && p.label.toLowerCase().includes(ql))).filter(x => !seen.has(x.id) && seen.add(x.id));
-    if (favs.length) html += `<div class="pick-sec"><h3>Starred places</h3><div class="pick-list">${favs.map(x => rowHtml(x, x.kind ? 'Address' : '')).join('')}</div></div>`;
+    if (favs.length) html += `<div class="pick-sec"><h3>Starred places</h3><div class="pick-list">${favs.map(x => rowHtml(x, STOP_KINDS[x.kind] || (x.kind ? 'Address' : ''))).join('')}</div></div>`;
     const recs = recentPlaces().filter(p => !q || p.name.toLowerCase().includes(ql)).filter(x => !seen.has(x.id) && seen.add(x.id));
-    if (recs.length) html += `<div class="pick-sec"><h3>Recent</h3><div class="pick-list">${recs.map(x => rowHtml(x)).join('')}</div></div>`;
+    if (recs.length) html += `<div class="pick-sec"><h3>Recent</h3><div class="pick-list">${recs.map(x => rowHtml(x, STOP_KINDS[x.kind] || '')).join('')}</div></div>`;
     if (favs.length + recs.length < 3) {
       const hubs = HUBS.filter(x => !seen.has(x.id) && seen.add(x.id));
       html += `<div class="pick-sec"><h3>Major hubs</h3><div class="pick-list">${hubs.map(x => rowHtml(x)).join('')}</div></div>`;
     }
   } else {
     const favs = places.filter(p => p.name.toLowerCase().includes(ql) || (p.label && p.label.toLowerCase().includes(ql))).filter(x => !seen.has(x.id) && seen.add(x.id));
-    if (favs.length) html += `<div class="pick-sec"><h3>Starred</h3><div class="pick-list">${favs.map(x => rowHtml(x)).join('')}</div></div>`;
+    if (favs.length) html += `<div class="pick-sec"><h3>Starred</h3><div class="pick-list">${favs.map(x => rowHtml(x, STOP_KINDS[x.kind] || (x.kind ? 'Address' : ''))).join('')}</div></div>`;
     const sts = st.hits.filter(x => !seen.has(x.id) && seen.add(x.id));
-    if (sts.length) html += `<div class="pick-sec"><h3>Stations</h3><div class="pick-list">${sts.map(x => rowHtml(x)).join('')}</div></div>`;
-    const addrs = st.spots.filter(x => !seen.has(x.id) && seen.add(x.id));
-    if (addrs.length) html += `<div class="pick-sec"><h3>Addresses & places</h3><div class="pick-list">${addrs.map(x => rowHtml(x, 'Door-to-door')).join('')}</div></div>`;
-    if (!flat.length) html = `<p class="note">Searching for “${esc(q)}”…</p>`;
+    const hitNames = new Set(sts.map(x => x.name.toLowerCase()));
+    if (sts.length) html += `<div class="pick-sec"><h3>Train stations</h3><div class="pick-list">${sts.map(x => rowHtml(x)).join('')}</div></div>`;
+    const localStops = st.spots.filter(x => STOP_KINDS[x.kind] && !hitNames.has(x.name.toLowerCase()) && !seen.has(x.id) && seen.add(x.id));
+    if (localStops.length) html += `<div class="pick-sec"><h3>Bus &amp; local stops</h3><div class="pick-list">${localStops.map(x => rowHtml(x, STOP_KINDS[x.kind])).join('')}</div></div>`;
+    const addrs = st.spots.filter(x => !STOP_KINDS[x.kind] && !hitNames.has(x.name.toLowerCase()) && !seen.has(x.id) && seen.add(x.id));
+    if (addrs.length) html += `<div class="pick-sec"><h3>Addresses &amp; places</h3><div class="pick-list">${addrs.map(x => rowHtml(x, 'Door-to-door')).join('')}</div></div>`;
+    if (!flat.length) html = `<p class="note">${st.busyS || st.busyP ? `Searching for “${esc(q)}”…` : `No stations, bus stops, or addresses found for “${esc(q)}”.`}</p>`;
   }
   st.flat = flat;
   box.innerHTML = html;
@@ -628,10 +657,14 @@ pickModal.onclick = e => {
   if (q('[data-pick-close]')) pickModal.close();
   else if (b = q('[data-pick-idx]')) choosePicked(pickState?.flat[+b.dataset.pickIdx]);
   else if (b = q('[data-pick-star]')) { const item = pickState?.flat[+b.dataset.pickStar]; if (item) { togglePlace(item); drawPickBody(); } }
-  else if (q('[data-pick-near]')) {
+  else if (q('[data-pick-here]')) {
     if (!pickState) return;
-    pickState.nearMsg = 'Looking for stations near you…'; drawPickBody();
-    findNearby((list, err) => { if (!pickState) return; pickState.near = list || []; pickState.nearMsg = err || ''; drawPickBody(); });
+    pickState.hereMsg = 'Finding your current address…'; drawPickBody();
+    findCurrentAddress((place, err) => {
+      if (!pickState) return;
+      if (place) { choosePicked(place); toast(`Using ${place.name}`); }
+      else { pickState.hereMsg = err || 'Location is not available.'; drawPickBody(); }
+    });
   }
 };
 
@@ -683,7 +716,7 @@ function card(t, i, tags) {
   return `<a class="card trip" href="#/trip/${pack(t.legs.map(slim))}" data-found="${S.found.indexOf(t)}" style="--n:${i};view-transition-name:${k}">
     <div class="top"><div class="times">${clock(a.from, 'big')}<i></i>${clock(b.to, 'big')}</div>${verdict(o)}</div>
     ${strip(t)}
-    <div class="sub"><span>${mins(a.from.sched, Date.now()) > 0 && mins(a.from.sched, Date.now()) < 90 ? `in ${left(a.from.real)} min` : day(a.from.sched)}, ${span(length(t))}, ${n ? `${n} change${n > 1 ? 's' : ''}` : 'direct'}${plat(a.from) ? `, ${a.from.track || a.from.usual.plan ? '' : 'usually '}platform ${esc(plat(a.from))}` : ''}</span><span class="${o.tone}t">${esc(o.say)}</span></div>
+    <div class="sub"><span>${mins(a.from.sched, Date.now()) > 0 && mins(a.from.sched, Date.now()) < 90 ? `in ${left(a.from.real)} min` : day(a.from.sched)}, ${span(length(t))}, ${n ? `${n} change${n > 1 ? 's' : ''}` : 'direct'}${plat(a.from) ? ` <span class="plat-inline ${a.from.track || a.from.usual?.plan ? '' : 'usual'}">${a.from.track || a.from.usual?.plan ? '' : 'usually '}Pl. ${esc(plat(a.from))}</span>` : ''}</span><span class="${o.tone}t">${esc(o.say)}</span></div>
     ${walks(t)}
     ${tags.length || a.startsHere || crowd || shaky ? `<div class="tags">${tags.map(x => `<b>${x}</b>`).join('')}${a.startsHere ? '<span>First train starts here</span>' : ''}${crowd ? `<span>${icon('people')}Busy on ${crowd} of 7 days</span>` : ''}${shaky ? '<span>Higher risk of cancellation</span>' : ''}</div>` : ''}</a>`;
 }
@@ -778,7 +811,7 @@ function drawNowBar() {
     : info.delay == null ? '' : info.delay > 0 ? `<span class="nb-pill ${lateTone(info.delay)}">+${info.delay} min</span>` : '<span class="nb-pill good">On time</span>';
   if (bar.dataset.tid !== info.trip.id || bar.dataset.mode !== info.mode) {
     bar.dataset.tid = info.trip.id; bar.dataset.mode = info.mode;
-    bar.innerHTML = `<a href="${info.href}"><span class="nb-left"><i class="live-beacon ${info.mode}"></i><span class="nb-txt"><span class="nb-top"><span class="nb-kicker">${esc(info.badge)}</span><span class="nb-pill" data-nb-train>${esc(info.trainName)}</span><span data-nb-delay>${delayPill}</span></span><b data-nb-head>${esc(info.headline)}</b><small data-nb-where>${info.whereHtml}</small></span></span><span class="nb-go">Live ${icon('later')}</span><span class="nb-track" aria-hidden="true"><i class="nb-prog"></i></span></a>`;
+    bar.innerHTML = `<a href="${info.href}"><span class="nb-left"><i class="live-beacon ${info.mode}"></i><span class="nb-txt"><span class="nb-top"><span class="nb-kicker">${esc(info.badge)}</span><span class="nb-pill" data-nb-train>${esc(info.trainName)}</span><span data-nb-delay>${delayPill}</span></span><b data-nb-head>${esc(info.headline)}</b><small data-nb-where>${info.whereHtml}</small></span></span><span class="nb-go">Live ${icon('later')}</span></a><span class="nb-track" aria-hidden="true"><i class="nb-prog"></i></span>`;
   } else {
     const h = $('[data-nb-head]', bar), w = $('[data-nb-where]', bar), tr = $('[data-nb-train]', bar), dl = $('[data-nb-delay]', bar);
     if (h && h.textContent !== info.headline) h.textContent = info.headline;
@@ -1559,7 +1592,8 @@ const acts = {
   'clear-label': () => { const p = places.find(x => x.id === sheet.placeEdit); if (!p) return; delete p.label; p.addedAt = Date.now(); markDirty(); sheet.close(); if (S.view === 'home') { refreshFormFields(); drawHomeMain(); } else if (S.view === 'trips') drawTrips(); toast('Label cleared'); },
   'unstar-edit': () => { const p = places.find(x => x.id === sheet.placeEdit); sheet.close(); if (p) togglePlace(p); },
   'add-place': () => openPicker('star'),
-  'find-nearby': () => findNearby(),
+  'use-here': () => findCurrentAddress(),
+  'start-here': () => { if (!currentAddress) return findCurrentAddress(); picked.from = cleanPlace(currentAddress); delete picked.to; refreshFormFields(); openPicker('to'); },
   'alerts-set': async () => { const r = await Notification.requestPermission(); toast(r === 'granted' ? 'Alerts are on while a trip page stays open' : 'Alerts are off'); if (S.view === 'settings') drawSettings(); },
   'clear-recent': () => { store.del('recent'); store.del('last'); delete picked.from; delete picked.to; markDirty(); toast('Search history cleared'); if (S.view === 'settings') drawSettings(); },
 };
@@ -1587,7 +1621,7 @@ document.addEventListener('click', e => {
     const inp = $('#when'); if (inp) inp.value = whenValue;
   }
   else if (b = q('[data-pop-route]')) { const r = POPULAR_ROUTES[+b.dataset.popRoute]; if (r) { picked.from = cleanPlace(r.from); picked.to = cleanPlace(r.to); whenMode = 'now'; search(); } }
-  else if (b = q('[data-near-pick]')) { const s = nearbyStations?.[+b.dataset.nearPick]; if (s) { picked.from = cleanPlace(s); delete picked.to; refreshFormFields(); openPicker('to'); } }
+  else if (b = q('[data-near-pick]')) { findCurrentAddress(); }
   else if (b = q('[data-fold]')) { const k = b.dataset.fold, open = !S.cur.open.has(k); S.cur.open[open ? 'add' : 'delete'](k); b.setAttribute('aria-expanded', open); const box = document.getElementById(b.getAttribute('aria-controls')); if (box) { box.classList.toggle('open', open); box.firstElementChild.inert = !open; } }
   else if (b = q('[data-tile]')) { const k = b.dataset.tile; S.cur.tile = S.cur.tile === k ? '' : k; $$('[data-tile]').forEach(t => { const on = t.dataset.tile === S.cur.tile, box = t.nextElementSibling; t.setAttribute('aria-expanded', on); box.hidden = !on; box.classList.toggle('pop', on); }); }
   else if (b = q('[data-also]')) openAlso(+b.dataset.also);

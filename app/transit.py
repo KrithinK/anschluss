@@ -60,6 +60,10 @@ class Transitous:
         """Addresses and places, best match first."""
         return (await self._get("v1/geocode", 86400, text=text, place="51.0,10.0", placeBias=5))[1]
 
+    async def reverse_geocode(self, lat, lon):
+        """Nearest street address or place for a GPS position."""
+        return (await self._get("v1/reverse-geocode", 3600, place=f"{lat:.5f},{lon:.5f}"))[1]
+
     async def trip(self, trip_id):
         """Returns (fetched_at, trip). Their feeds refresh about once a minute."""
         return await self._get("v5/trip", 45, tripId=trip_id)

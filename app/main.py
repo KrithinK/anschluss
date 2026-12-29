@@ -139,9 +139,33 @@ def stations(q: str = Query(min_length=2, max_length=60)):
     return [{"id": s["eva"], "name": s["name"]} for s in S["find"](q)]
 
 
+def place_kind(x):
+    t = (x.get("type") or "").lower()
+    if t != "stop":
+        return t or "place"
+    modes = set(x.get("modes") or ())
+    if "BUS" in modes and not (modes & {"HIGHSPEED_RAIL", "LONG_DISTANCE", "REGIONAL_RAIL", "REGIONAL_FAST_RAIL", "SUBURBAN"}):
+        return "bus"
+    if "TRAM" in modes:
+        return "tram"
+    if "SUBWAY" in modes:
+        return "subway"
+    if "FERRY" in modes:
+        return "ferry"
+    return "stop"
+
+
+def format_place_name(x):
+    town = next((a["name"] for a in x.get("areas", []) if a.get("default")), "")
+    name = x.get("name") or ""
+    if not name and x.get("street"):
+        name = f"{x['street']} {x.get('houseNumber', '')}".strip()
+    return name if not town or town in name else f"{name}, {town}"
+
+
 @app.get("/api/places")
-async def places(q: str = Query(min_length=4, max_length=120)):
-    """Addresses, sights and stops in Germany, for a trip from door to door."""
+async def places(q: str = Query(min_length=3, max_length=120)):
+    """Bus/tram/U-Bahn stops, addresses and sights in Germany, for a trip from door to door."""
     try:
         found = await S["t"].geocode(q.strip())
     except Upstream as e:
@@ -151,14 +175,35 @@ async def places(q: str = Query(min_length=4, max_length=120)):
         if x.get("country") != "DE" or not inside(x["lat"], x["lon"]):
             continue
         town = next((a["name"] for a in x.get("areas", []) if a.get("default")), "")
-        name = x["name"] if not town or town in x["name"] else f"{x['name']}, {town}"
+        name = format_place_name(x)
+        if not name:
+            continue
         if name in out and near(x, out[name][2], .002):
             continue  # two entrances of one house
         if name in out and x.get("zip"):  # the same street twice in one town
             name = f"{x['name']}, {x['zip']} {town}"
         exact = bool(x.get("houseNumber")) and x["houseNumber"].lower() in q.lower().replace(",", " ").split()
-        out.setdefault(name, (not exact, {"id": f"{x['lat']:.5f},{x['lon']:.5f}", "name": name, "kind": x["type"].lower()}, x))
-    return [p for _, p, _ in sorted(out.values(), key=lambda p: p[0])[:5]]
+        is_stop = x.get("type") == "STOP"
+        rank = 0 if exact else (1 if is_stop else 2)
+        out.setdefault(name, (rank, {"id": f"{x['lat']:.5f},{x['lon']:.5f}", "name": name, "kind": place_kind(x)}, x))
+    return [p for _, p, _ in sorted(out.values(), key=lambda p: p[0])[:8]]
+
+
+@app.get("/api/here")
+async def here(lat: float = Query(ge=-90, le=90), lon: float = Query(ge=-180, le=180)):
+    """Turn a GPS coordinate in Germany into the current street address for door-to-door routing."""
+    if not inside(lat, lon):
+        raise HTTPException(400, "Your location is outside Germany.")
+    name = "Current location"
+    try:
+        found = await S["t"].reverse_geocode(lat, lon)
+        de = [x for x in found if x.get("country") == "DE" and format_place_name(x)]
+        best = next((x for x in de if x.get("type") == "ADDRESS"), None) or next((x for x in de if x.get("type") == "STOP"), None) or (de[0] if de else None)
+        if best:
+            name = format_place_name(best)
+    except Upstream:
+        pass
+    return {"id": f"{lat:.5f},{lon:.5f}", "name": name, "kind": "address"}
 
 
 def inside(lat, lon):
