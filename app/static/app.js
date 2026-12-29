@@ -102,18 +102,18 @@ let places = store.get('places', []);
 let routes = store.get('routes', []);
 let removed = store.get('removed', {});
 let sync = store.get('sync', {key: null, rev: 0, at: 0, dirty: false});
-let syncErr = '', syncBusy = false, syncTimer = 0, installPrompt = null, persistDone = false, persistOk = false, swRegErr = '', pwaDiag = '', pwaChecking = false;
+let syncErr = '', syncBusy = false, syncTimer = 0, installPrompt = window.__bip || null, persistDone = false, persistOk = false, swRegErr = '', pwaDiag = '', pwaChecking = false;
 const S = {view: '', found: [], query: null, ends: null, sort: 'time', next: null, previous: null, cur: null, timer: 0};
 
 navigator.storage?.persisted?.().then(v => { persistOk = v; }).catch(() => {});
 addEventListener('beforeinstallprompt', e => {
-  e.preventDefault(); installPrompt = e; pwaDiag = '';
+  e.preventDefault(); window.__bip = installPrompt = e; pwaDiag = '';
   if (S.view === 'settings') drawSettings();
   else if (S.view === 'home') drawHomeMain();
   if (sheet.open && sheet.sync) drawSyncSheet();
 });
 addEventListener('appinstalled', () => {
-  installPrompt = null; pwaDiag = ''; toast('Anschluss installed');
+  window.__bip = installPrompt = null; pwaDiag = ''; toast('Anschluss installed');
   if (S.view === 'settings') drawSettings();
   else if (S.view === 'home') drawHomeMain();
   if (sheet.open && sheet.sync) drawSyncSheet();
@@ -577,30 +577,47 @@ function wireForm() {
   };
 }
 
-function findCurrentAddress(onDone) {
+async function findCurrentAddress(onDone) {
+  const report = msg => { if (onDone) onDone(null, msg); else { hereState = msg; drawHomeMain(); } };
   if (!navigator.geolocation || !isSecureContext) {
-    const msg = 'Your browser only shares your location on a secure (https) page.';
-    if (onDone) onDone(null, msg); else { hereState = msg; drawHomeMain(); }
-    return;
+    return report('Your browser only shares your location on a secure (https) page.');
   }
   if (!onDone) { hereState = 'Finding your current address…'; drawHomeMain(); }
-  navigator.geolocation.getCurrentPosition(async p => {
+  try {
+    const perm = await navigator.permissions?.query?.({name: 'geolocation'});
+    if (perm?.state === 'denied') {
+      return report('Location is blocked for this site. Tap the tune icon left of the address bar → Permissions → Location → Allow.');
+    }
+  } catch {}
+  const getPos = opts => new Promise((ok, fail) => navigator.geolocation.getCurrentPosition(ok, fail, opts));
+  let pos;
+  try {
+    pos = await getPos({enableHighAccuracy: false, timeout: 15000, maximumAge: 300000});
+  } catch (e1) {
+    if (e1?.code === 1) {
+      return report('Location permission blocked. Tap the tune icon left of the address bar → Permissions → Location → Allow.');
+    }
     try {
-      const place = await api(`/api/here?lat=${p.coords.latitude}&lon=${p.coords.longitude}`);
-      currentAddress = place; hereState = '';
-      if (onDone) onDone(place, '');
-      else {
-        picked.from = cleanPlace(place);
-        if (picked.to && picked.to.id === picked.from.id) delete picked.to;
-        refreshFormFields();
-        if (S.view === 'home') drawHomeMain();
-        openPicker('to');
-      }
-    } catch (e) { if (onDone) onDone(null, e.message); else { hereState = e.message; drawHomeMain(); } }
-  }, () => {
-    const msg = 'Location is not available. Search by name or address instead.';
-    if (onDone) onDone(null, msg); else { hereState = msg; drawHomeMain(); }
-  }, {timeout: 9000, maximumAge: 6e4});
+      pos = await getPos({enableHighAccuracy: true, timeout: 20000, maximumAge: 300000});
+    } catch (e2) {
+      const err = e2 || e1;
+      if (err?.code === 1) return report('Location permission blocked. Tap the tune icon left of the address bar → Permissions → Location → Allow.');
+      if (err?.code === 3) return report('Location timed out (weak GPS indoors or on a train). Move near a window or try again.');
+      return report(`Location unavailable (${err?.message || 'check Android Location & Battery Saver'}).`);
+    }
+  }
+  try {
+    const place = await api(`/api/here?lat=${pos.coords.latitude}&lon=${pos.coords.longitude}`);
+    currentAddress = place; hereState = '';
+    if (onDone) onDone(place, '');
+    else {
+      picked.from = cleanPlace(place);
+      if (picked.to && picked.to.id === picked.from.id) delete picked.to;
+      refreshFormFields();
+      if (S.view === 'home') drawHomeMain();
+      openPicker('to');
+    }
+  } catch (e) { report(e.message); }
 }
 
 /* Full-page place picker modal: replaces inline dropdown & avoids ugly mobile auto-scroll */
@@ -1708,7 +1725,7 @@ const acts = {
         const choice = await installPrompt.userChoice;
         if (choice?.outcome !== 'accepted') pwaDiag = `Install prompt dismissed (${choice?.outcome || 'unknown'}).`;
         else pwaDiag = '';
-        installPrompt = null;
+        window.__bip = installPrompt = null;
       } catch (e) {
         pwaDiag = await diagnosePwa(`prompt() threw: ${e?.message || e}`);
       }
