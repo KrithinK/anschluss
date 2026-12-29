@@ -409,6 +409,9 @@ body.has-live-bar #toast{bottom:calc(88px + env(safe-area-inset-bottom))}
 .pwa-box{display:grid;gap:8px;padding:12px 14px;border-radius:12px;background:var(--sink)}
 .pwa-box b{font-size:14.5px}.pwa-box p{font-size:13.5px;color:var(--soft);line-height:1.4}
 .pwa-box code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.5px;background:var(--card);padding:1px 5px;border-radius:4px}
+.pwa-box.err{border:1.5px solid color-mix(in srgb,var(--bad) 45%,var(--line));background:color-mix(in srgb,var(--bad) 7%,var(--sink))}
+.pwa-box.err b{color:var(--badt)}
+.pwa-diag{margin:0;padding:10px;border-radius:8px;background:var(--card);color:var(--ink);font:12px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto;user-select:all}
 
 /* live vs stored offline data indicator */
 .data-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:0 0 18px;border-radius:12px;background:var(--card);font-size:13.5px;line-height:1.35;border:1px solid var(--line)}

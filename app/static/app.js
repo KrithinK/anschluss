@@ -102,18 +102,18 @@ let places = store.get('places', []);
 let routes = store.get('routes', []);
 let removed = store.get('removed', {});
 let sync = store.get('sync', {key: null, rev: 0, at: 0, dirty: false});
-let syncErr = '', syncBusy = false, syncTimer = 0, installPrompt = null, persistDone = false, persistOk = false;
+let syncErr = '', syncBusy = false, syncTimer = 0, installPrompt = null, persistDone = false, persistOk = false, swRegErr = '', pwaDiag = '', pwaChecking = false;
 const S = {view: '', found: [], query: null, ends: null, sort: 'time', next: null, previous: null, cur: null, timer: 0};
 
 navigator.storage?.persisted?.().then(v => { persistOk = v; }).catch(() => {});
 addEventListener('beforeinstallprompt', e => {
-  e.preventDefault(); installPrompt = e;
+  e.preventDefault(); installPrompt = e; pwaDiag = '';
   if (S.view === 'settings') drawSettings();
   else if (S.view === 'home') drawHomeMain();
   if (sheet.open && sheet.sync) drawSyncSheet();
 });
 addEventListener('appinstalled', () => {
-  installPrompt = null; toast('Anschluss installed');
+  installPrompt = null; pwaDiag = ''; toast('Anschluss installed');
   if (S.view === 'settings') drawSettings();
   else if (S.view === 'home') drawHomeMain();
   if (sheet.open && sheet.sync) drawSyncSheet();
@@ -122,10 +122,65 @@ const isStandalone = () => matchMedia('(display-mode:standalone)').matches || na
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
 function pwaBlock() {
   if (isStandalone()) return '<p class="fine">Installed as an app on this device.</p>';
-  if (installPrompt) return `<button type="button" class="btn main" data-act="install">${icon('download')}Install Anschluss app</button>`;
-  if (!isSecureContext) return `<div class="pwa-box"><b>Install requires HTTPS</b><p>Chrome only allows installing a PWA on an <code>https://</code> address. You are currently on <code>${esc(location.origin)}</code>. Open Anschluss over HTTPS (e.g. Tailscale HTTPS or Caddy) to install it as an app.</p></div>`;
-  if (isIOS()) return '<div class="pwa-box"><b>Install on iPhone / iPad</b><p>Tap Safari’s Share button → <b>Add to Home Screen</b> so the app stays installed and iOS keeps offline data longer than 7 days.</p></div>';
-  return '<div class="pwa-box"><b>Install as an app</b><p>In Chrome, tap the menu (<b>⋮</b>) → <b>Add to Home screen</b> → <b>Install</b> (or use the install icon in the address bar).</p></div>';
+  const btn = `<button type="button" class="btn main" data-act="install" ${pwaChecking ? 'disabled' : ''}>${icon('download')}${pwaChecking ? 'Checking installability…' : 'Install Anschluss app'}</button>`;
+  if (pwaDiag) return `${btn}<div class="pwa-box err" role="alert"><b>Could not open native install prompt</b><pre class="pwa-diag">${esc(pwaDiag)}</pre><button type="button" class="btn" data-act="copy-pwa-diag">${icon('copy')}Copy error details</button></div>`;
+  if (installPrompt) return btn;
+  if (!isSecureContext) return `${btn}<div class="pwa-box"><b>Install requires HTTPS</b><p>You are currently on <code>${esc(location.origin)}</code>. Tap Install to view details.</p></div>`;
+  if (isIOS()) return `${btn}<div class="pwa-box"><b>Install on iPhone / iPad</b><p>Tap Safari’s Share button → <b>Add to Home Screen</b>.</p></div>`;
+  return `${btn}<p class="fine">Tap to install, or to see why this browser has not enabled PWA install yet.</p>`;
+}
+async function diagnosePwa(extraErr = '') {
+  const lines = [];
+  if (extraErr) lines.push(`Error: ${extraErr}`);
+  const issues = [];
+  if (!isSecureContext) issues.push('Not a secure (HTTPS) context');
+  if (isStandalone()) issues.push('Already running in standalone mode');
+  if (isIOS()) issues.push('iOS Safari does not fire beforeinstallprompt (use Share -> Add to Home Screen)');
+  if (!installPrompt) issues.push('Browser has not fired beforeinstallprompt');
+  if (!('serviceWorker' in navigator)) issues.push('navigator.serviceWorker is unavailable');
+  if (swRegErr) issues.push(`SW register failed: ${swRegErr}`);
+  let swInfo = 'none', ctrl = navigator.serviceWorker?.controller?.scriptURL || 'none';
+  if ('serviceWorker' in navigator) {
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      swInfo = regs.length ? regs.map(r => `${r.scope} [act:${r.active?.state || '-'}, wait:${r.waiting?.state || '-'}, inst:${r.installing?.state || '-'}]`).join('; ') : '0 registrations';
+      if (!regs.length) issues.push('No Service Worker registered');
+      else if (ctrl === 'none') issues.push('Page is not yet controlled by Service Worker (try reloading once)');
+    } catch (e) { swInfo = `err: ${e}`; issues.push(`getRegistrations failed: ${e}`); }
+  }
+  let cacheInfo = 'n/a';
+  if ('caches' in window) {
+    try { cacheInfo = (await caches.keys()).join(', ') || '(empty)'; } catch (e) { cacheInfo = `err: ${e}`; }
+  }
+  let manInfo = 'n/a';
+  try {
+    const mr = await fetch('/manifest.webmanifest', {cache: 'no-store'});
+    const ct = mr.headers.get('content-type') || '';
+    const mj = await mr.json();
+    const iconChecks = await Promise.all((mj.icons || []).map(async ic => {
+      try {
+        const ir = await fetch(ic.src, {cache: 'no-store'});
+        return `${ic.src}(${ir.status},${ir.headers.get('content-type') || '?'},${ic.purpose || ''})`;
+      } catch (e) { return `${ic.src}(ERR:${e})`; }
+    }));
+    manInfo = `${mr.status} ct=${ct} display=${mj.display} start=${mj.start_url} icons=[${iconChecks.join(', ')}]`;
+    if (!mr.ok) issues.push(`Manifest HTTP ${mr.status}`);
+  } catch (e) { manInfo = `ERR: ${e}`; issues.push(`Manifest fetch failed: ${e}`); }
+  let related = 'unsupported';
+  if (navigator.getInstalledRelatedApps) {
+    try { related = JSON.stringify(await navigator.getInstalledRelatedApps()); } catch (e) { related = `err: ${e}`; }
+  }
+  lines.push(`Issues: ${issues.join(' | ') || 'None detected in JS'}`);
+  lines.push(`URL: ${location.href}`);
+  lines.push(`secureContext=${isSecureContext} standalone=${isStandalone()} displayMode=${matchMedia('(display-mode:standalone)').matches ? 'standalone' : matchMedia('(display-mode:minimal-ui)').matches ? 'minimal-ui' : 'browser'}`);
+  lines.push(`beforeinstallprompt=${installPrompt ? 'fired' : 'not fired'} onbeforeinstallprompt=${'onbeforeinstallprompt' in window}`);
+  lines.push(`SW controller=${ctrl}`);
+  lines.push(`SW regs=${swInfo}`);
+  lines.push(`Caches=${cacheInfo}`);
+  lines.push(`Manifest=${manInfo}`);
+  lines.push(`InstalledRelatedApps=${related}`);
+  lines.push(`UA=${navigator.userAgent}`);
+  return lines.join('\n');
 }
 async function ensurePersist() {
   if (persistDone || !navigator.storage?.persist) return;
@@ -1646,7 +1701,31 @@ const acts = {
     else toast(r.data?.detail || 'Could not delete from server.');
   },
   'backup-export': exportBackup, 'backup-import': () => ($('#backup-file') || $('#backup-file-set'))?.click(),
-  install: async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice.catch(() => {}); installPrompt = null; if (sheet.open && sheet.sync) drawSyncSheet(); if (S.view === 'settings') drawSettings(); },
+  install: async () => {
+    if (installPrompt) {
+      try {
+        await installPrompt.prompt();
+        const choice = await installPrompt.userChoice;
+        if (choice?.outcome !== 'accepted') pwaDiag = `Install prompt dismissed (${choice?.outcome || 'unknown'}).`;
+        else pwaDiag = '';
+        installPrompt = null;
+      } catch (e) {
+        pwaDiag = await diagnosePwa(`prompt() threw: ${e?.message || e}`);
+      }
+      if (sheet.open && sheet.sync) drawSyncSheet();
+      if (S.view === 'settings') drawSettings();
+      else if (S.view === 'home') drawHomeMain();
+      return;
+    }
+    pwaChecking = true;
+    if (sheet.open && sheet.sync) drawSyncSheet();
+    if (S.view === 'settings') drawSettings();
+    pwaDiag = await diagnosePwa();
+    pwaChecking = false;
+    if (sheet.open && sheet.sync) drawSyncSheet();
+    if (S.view === 'settings') drawSettings();
+  },
+  'copy-pwa-diag': async () => { try { await navigator.clipboard.writeText(pwaDiag); toast('Diagnostics copied'); } catch { toast('Select and copy the text above'); } },
   'clear-label': () => { const p = places.find(x => x.id === sheet.placeEdit); if (!p) return; delete p.label; p.addedAt = Date.now(); markDirty(); sheet.close(); if (S.view === 'home') { refreshFormFields(); drawHomeMain(); } else if (S.view === 'trips') drawTrips(); toast('Label cleared'); },
   'unstar-edit': () => { const p = places.find(x => x.id === sheet.placeEdit); sheet.close(); if (p) togglePlace(p); },
   'add-place': () => openPicker('star'),
@@ -1702,7 +1781,7 @@ document.addEventListener('click', e => {
   else if (b = q('[data-scroll-key]')) { const el = $(`[data-trip-key="${CSS.escape(b.dataset.scrollKey)}"]`); if (el) el.scrollIntoView({behavior: still.matches ? 'auto' : 'smooth', block: 'center'}); }
   else if (q('[data-found]')) S.scroll = scrollY;
 });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', {scope: '/'}).catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', {scope: '/'}).catch(e => { swRegErr = String(e); });
 pruneOffline();
 route();
 if (sync.key) (sync.dirty ? pushSync() : pullSync());
