@@ -1,7 +1,8 @@
 import {left, between, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, verdict, versus, arrival, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalNow, signalText, retime, levels, NETS, WHY, plat, foot, walks} from './parts.js?v=2';
 import {drawMap, recolour, moveTrain, probeAt, closeMap, hasMap} from './map.js?v=2';
 import {CLAUDE_LAYOUTS} from './trip-layouts-claude.js?v=7';
-const tripLayout = CLAUDE_LAYOUTS[0];
+import {HOME_LAYOUTS} from './home-layouts-claude.js?v=4';
+const tripLayout = CLAUDE_LAYOUTS[0], homeLayout = HOME_LAYOUTS[0];
 
 const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const still = matchMedia('(prefers-reduced-motion:reduce)'), wide = matchMedia('(min-width:1000px)');
@@ -106,6 +107,7 @@ let removed = store.get('removed', {});
 let sync = store.get('sync', {key: null, rev: 0, at: 0, dirty: false});
 let syncErr = '', syncBusy = false, syncTimer = 0, installPrompt = window.__bip || null, persistDone = false, persistOk = false, swRegErr = '', pwaDiag = '', pwaChecking = false;
 const S = {view: '', found: [], query: null, ends: null, sort: 'time', next: null, previous: null, cur: null, timer: 0};
+const homeState = {};
 
 navigator.storage?.persisted?.().then(v => { persistOk = v; }).catch(() => {});
 addEventListener('beforeinstallprompt', e => {
@@ -452,6 +454,7 @@ function route() {
     const from = S.view;
     clearTimeout(S.timer);
     if (view !== 'trip' && view !== 'demo') { window.speechSynthesis?.cancel?.(); S.cur = null; closeMap(); $('#mapbox').hidden = true; delete document.body.dataset.tripSkin; document.title = 'Anschluss'; }
+    if (view && !['', 'home'].includes(view)) delete document.body.dataset.homeSkin;
     S.view = {results: 'results', trips: 'trips', trip: 'trip', demo: 'trip', settings: 'settings'}[view] || 'home';
     document.body.dataset.view = S.view;
     $$('[data-nav]').forEach(a => a.toggleAttribute('aria-current', a.dataset.nav === S.view));
@@ -500,12 +503,51 @@ const form = () => `<form id="form" autocomplete="off" class="ticket">
   ${ticketPick()}<p class="fine hint" data-hint>${ticketSay()}</p>
   <button class="btn main" id="find"><span>Find trains</span>${icon('later')}</button><p class="error" id="formerr" role="alert"></p></form>`;
 
+function buildHomeCtx() {
+  const now = Date.now(), live = activeTrip(now);
+  const up = trips.filter(t => ms(t.legs.at(-1).to.sched) > now && t.id !== live?.trip.id).sort(byTime);
+  const starredSet = new Set(routes.map(routeKey));
+  const recent = store.get('recent', []).map((r, i) => ({r, i})).filter(({r}) => r?.from?.id && r?.to?.id && !starredSet.has(routeKey(r)));
+  return {
+    state: {
+      picked, whenMode, whenValue, berlinNow, berlinClock: berlinClockText(),
+      currentAddress, hereState, ticket: mine.ticket, network: mine.network,
+      metaInfo, installPrompt: !!installPrompt, isStandalone: isStandalone(),
+      sync: {key: !!sync.key, status: sync.key ? syncStatusLine() : '', err: syncErr, dirty: sync.dirty},
+      homeState,
+    },
+    data: {live, upcoming: up, routes, places, popular: POPULAR_ROUTES, recent, NETS},
+    parts: {
+      formHtml: form(), tracksHtml: tracks(), ticketPickHtml: ticketPick(), ticketSay: ticketSay(),
+      liveCardHtml: live ? nowTravellingCard(live) : '',
+      nextTripCardHtml: up.length ? savedCard(up[0]) : '',
+      fieldFace,
+    },
+    helpers: {esc, icon, ring, fmt, span, short, day, ms, mins, pct, tone, lateTone, labelOf},
+  };
+}
 function drawHome() {
+  if (homeLayout) {
+    document.body.dataset.homeSkin = homeLayout.id;
+    try {
+      const ctx = buildHomeCtx();
+      const out = homeLayout.render(ctx);
+      $('#head').innerHTML = out.headHtml ?? '';
+      $('#main').innerHTML = out.mainHtml ?? '';
+      wireForm();
+      if (ctx.data.live) refreshActiveTrip(ctx.data.live.trip);
+      return;
+    } catch (err) {
+      console.error('Home layout render failed:', homeLayout.id, err);
+      delete document.body.dataset.homeSkin;
+    }
+  }
   $('#head').innerHTML = `<div class="hero"><div class="say1"><div class="live-pill"><i></i><span id="berlin-clock">${berlinClockText()}</span></div><h1>Where to?</h1><p>Live German trains, connection odds &amp; trackside signal.</p></div>${form()}</div>${tracks()}`;
   wireForm();
   drawHomeMain();
 }
 function drawHomeMain() {
+  if (homeLayout) { drawHome(); return; }
   const now = Date.now(), live = activeTrip(now);
   const up = trips.filter(t => ms(t.legs.at(-1).to.sched) > now && t.id !== live?.trip.id).sort(byTime);
   const starredSet = new Set(routes.map(routeKey));
@@ -568,13 +610,14 @@ const tracks = () => `<svg class="tracks" viewBox="0 0 1200 190" preserveAspectR
 </svg>`;
 
 function wireForm() {
-  $('#swap').onclick = () => { [picked.from, picked.to] = [picked.to, picked.from]; refreshFormFields(); if (!still.matches) $('#swap svg').animate([{rotate: '0deg'}, {rotate: '180deg'}], {duration: 380, easing: 'cubic-bezier(.3,1.4,.5,1)'}); };
-  $$('[name=mode]').forEach(r => r.onchange = () => { whenMode = r.value; $('#whenbox').classList.toggle('open', whenMode !== 'now'); if (whenMode !== 'now' && !whenValue) $('#when').value = berlinNow(); });
-  $('#when').onchange = e => whenValue = e.target.value;
-  $('#form').onsubmit = e => {
-    e.preventDefault(); $('#formerr').textContent = '';
-    if (!picked.from || !picked.to) return $('#formerr').textContent = 'Pick both places first.';
-    if (picked.from.id === picked.to.id) return $('#formerr').textContent = 'Start and destination are the same.';
+  const sw = $('#swap'), wh = $('#when'), fm = $('#form');
+  if (sw) sw.onclick = () => { [picked.from, picked.to] = [picked.to, picked.from]; refreshFormFields(); const svg = sw.querySelector('svg'); if (svg && !still.matches) svg.animate([{rotate: '0deg'}, {rotate: '180deg'}], {duration: 380, easing: 'cubic-bezier(.3,1.4,.5,1)'}); };
+  $$('[name=mode]').forEach(r => r.onchange = () => { whenMode = r.value; $('#whenbox')?.classList.toggle('open', whenMode !== 'now'); if (whenMode !== 'now' && !whenValue && wh) wh.value = berlinNow(); });
+  if (wh) wh.onchange = e => whenValue = e.target.value;
+  if (fm) fm.onsubmit = e => {
+    e.preventDefault(); const err = $('#formerr'); if (err) err.textContent = '';
+    if (!picked.from || !picked.to) return err && (err.textContent = 'Pick both places first.');
+    if (picked.from.id === picked.to.id) return err && (err.textContent = 'Start and destination are the same.');
     search();
   };
 }
@@ -1897,6 +1940,7 @@ document.addEventListener('click', e => {
   else if (b = q('[data-fold]')) { const k = b.dataset.fold, open = !S.cur.open.has(k); S.cur.open[open ? 'add' : 'delete'](k); b.setAttribute('aria-expanded', open); const box = document.getElementById(b.getAttribute('aria-controls')); if (box) { box.classList.toggle('open', open); box.firstElementChild.inert = !open; } }
   else if (b = q('[data-tile]')) { const k = b.dataset.tile; S.cur.tile = S.cur.tile === k ? '' : k; $$('[data-tile]').forEach(t => { const on = t.dataset.tile === S.cur.tile, box = t.nextElementSibling; t.setAttribute('aria-expanded', on); if (box) { box.hidden = !on; box.classList.toggle('pop', on); } }); }
   else if (b = q('[data-layout-toggle]')) { const k = b.dataset.layoutToggle; if (S.cur) { S.cur.layoutState[k] = !S.cur.layoutState[k]; drawTrip(); } }
+  else if (b = q('[data-home-toggle]')) { const k = b.dataset.homeToggle; homeState[k] = !homeState[k]; drawHome(); }
   else if (b = q('[data-also]')) openAlso(+b.dataset.also);
   else if (b = q('[data-take]')) take(+b.dataset.take);
   else if (b = q('[data-food]')) { if (sheet.open) sheet.close(); setTimeout(() => food(...b.dataset.food.split(':').map(Number))); }
