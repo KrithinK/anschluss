@@ -133,6 +133,35 @@ def test_week_falls_back_to_the_line_and_admits_it(week):
     assert week.weeks([ask(when=datetime(2026, 12, 9, 3, 0), short="ICE 999")]) == [None]
 
 
+def test_week_falls_back_along_stops_for_through_trains(tmp_path):
+    """Through-trains (e.g. agilis RB17 -> RB15) keep their train number only up to the split station."""
+    f = tmp_path / "recent.parquet"
+    c = duckdb.connect()
+    c.execute("create table r(eva varchar, num varchar, type varchar, line varchar, stop_no int, is_dep bool, pt timestamp, pp varchar, flags int, cancelled bool, delay int)")
+    for d in range(1, 9):
+        if d in (3, 4, 5, 6):
+            c.execute("insert into r values ('8000183','84122','AG','RB17',12,false,?,'5',0,false,?)", [datetime(2026, 12, d, 9, 53), d - 3])
+            c.execute("insert into r values ('8000309','84122','AG','RB17',1,true,?,'5',0,false,0)", [datetime(2026, 12, d, 8, 53)])
+        # Also test type || line matching (e.g. type='RB', line='17')
+        c.execute("insert into r values ('8000999','77777','RB','17',5,false,?,'2',0,false,2)", [datetime(2026, 12, d, 11, 0)])
+    c.execute(f"copy r to '{f}' (format parquet)")
+    h = History(f)
+
+    # Destination Ulm Hbf (8000170) has no 84122 rows; alt Ingolstadt Hbf (8000183) has 4 exact runs
+    w = h.weeks([{
+        "name": "RB17 (84122)", "short": "084122", "evas": ["8000170"], "when": datetime(2026, 12, 9, 12, 9), "is_dep": False,
+        "alt": [
+            {"evas": ["8000183"], "when": datetime(2026, 12, 9, 9, 53), "is_dep": False},
+            {"evas": ["8000309"], "when": datetime(2026, 12, 9, 8, 53), "is_dep": True},
+        ],
+    }])[0]
+    assert w is not None and not w["similar"] and w["ran"] == 4 and w["worst"] == 3
+
+    # Line fallback matches when Parquet stores type='RB' and line='17'
+    w2 = h.weeks([{"name": "RB17 (99999)", "short": "099999", "evas": ["8000999"], "when": datetime(2026, 12, 9, 11, 5), "is_dep": False}])[0]
+    assert w2 is not None and w2["similar"] and w2["ran"] == 7
+
+
 def test_no_history_file(tmp_path):
     assert History(tmp_path / "none.parquet").weeks([ask()]) == [None]
 

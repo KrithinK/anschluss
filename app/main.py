@@ -313,42 +313,65 @@ async def search(frm: str = Query(alias="from"), to: str = Query(), when: dateti
         r = await find(a, b, zulu(when), arrive, cursor, ticket)
     except Upstream as e:
         raise HTTPException(502, str(e))
-    await S["w"].load([(l[k]["lat"], l[k]["lon"]) for i in r.get("itineraries", []) for l in i["legs"] if is_rail(l) for k in ("from", "to")])
-    trips = await asyncio.to_thread(rate, r.get("itineraries", []))
-    await fill_search_platforms(trips)
+    its = r.get("itineraries", [])
+    plat_task = asyncio.create_task(prefetch_search_platforms(its))
+    await S["w"].load([(l[k]["lat"], l[k]["lon"]) for i in its for l in i["legs"] if is_rail(l) for k in ("from", "to")])
+    trips = await asyncio.to_thread(rate, its)
+    try:
+        prefetched = await asyncio.wait_for(plat_task, timeout=1.5)
+    except (asyncio.TimeoutError, Exception):
+        plat_task.cancel()
+        prefetched = {}
+    apply_search_platforms(trips, prefetched)
     return {"trips": trips, "next": r.get("nextPageCursor"), "previous": r.get("previousPageCursor")}
 
 
-async def fill_search_platforms(trips):
-    """Fill missing first-leg departure platforms on search results from the cached DB station board."""
+async def prefetch_search_platforms(itineraries):
+    """Concurrently fetch missing first-leg departure platforms from DB's station board."""
     bd = S.get("bd")
-    if not bd or not bd.on or not trips:
-        return
-    gaps = [t["legs"][0] for t in trips if t.get("legs") and t["legs"][0].get("rail") and not t["legs"][0]["from"].get("track")]
+    if not bd or not bd.on or not itineraries:
+        return {}
+    gaps = []
+    for it in itineraries:
+        first = next((l for l in it["legs"] if l["mode"] != "WALK"), None)
+        if first and is_rail(first) and not first["from"].get("track") and first["from"].get("scheduledDeparture"):
+            gaps.append(first)
     if not gaps:
-        return
+        return {}
 
-    async def one(leg):
-        s = leg["from"]
+    async def one(l):
+        s = l["from"]
         evas = S["p"].evas(s["lat"], s["lon"], s.get("stopId"))
-        got = await bd.board_platform(evas, leg["short"] or leg["name"], ts(s["sched"]), True)
-        if got:
-            s["track"], s["schedTrack"] = got
+        short = l.get("tripShortName") or title(l)
+        got = await bd.board_platform(evas, short, ts(s["scheduledDeparture"]), True)
+        return (l["tripId"], s["scheduledDeparture"]), got
 
-    await asyncio.gather(*(one(l) for l in gaps), return_exceptions=True)
+    pairs = await asyncio.gather(*(one(l) for l in gaps), return_exceptions=True)
+    return {p[0]: p[1] for p in pairs if not isinstance(p, Exception) and p[1]}
+
+
+def apply_search_platforms(trips, prefetched):
+    if not prefetched:
+        return
+    for t in trips:
+        if t.get("legs") and t["legs"][0].get("rail") and not t["legs"][0]["from"].get("track"):
+            l = t["legs"][0]
+            if got := prefetched.get((l["tripId"], l["from"]["sched"])):
+                l["from"]["track"], l["from"]["schedTrack"] = got
 
 
 def near(a, b, limit=0.006):
     return bool(a and b) and abs(a["lat"] - b["lat"]) + abs(a["lon"] - b["lon"]) < limit
 
 
-def rate(itineraries):
+def rate(itineraries, weeks=True):
     trips = []
     for t, dists in odds(itineraries):
         finish(t, dists)
         trips.append(t)
     legs = [l for t in trips for l in t["legs"]]
-    add_weeks(legs)
+    if weeks:
+        add_weeks(legs)
     add_platforms(legs)
     return trips
 
@@ -414,9 +437,15 @@ async def announce(legs):
     rail = [l for l in legs if l.get("rail")]
     if not rail:
         return
-    before = {}
+    before, cached_bd = {}, {}
+    has_cached_bd = False
     for l in rail:
         raw = l.pop("_transitous", None) or {}
+        if "_bahn" in l:
+            has_cached_bd = True
+            for k, v in (l.pop("_bahn") or {}).items():
+                if v:
+                    cached_bd[id(l), k] = v
         for k in ("from", "to"):
             s = l[k]
             s["evas"] = S["p"].evas(s["lat"], s["lon"], s.get("stopId"))
@@ -425,10 +454,19 @@ async def announce(legs):
 
     db, bd = S["db"], S.get("bd")
 
-    async def grab(src):
-        return await src.fill(rail) if src and src.on else {}
+    async def grab(src, limit):
+        if not src or not src.on:
+            return {}
+        try:
+            return await asyncio.wait_for(src.fill(rail), timeout=limit)
+        except asyncio.TimeoutError:
+            log.warning("%s timed out", type(src).__name__)
+            return {}
 
-    db_hits, bd_hits = await asyncio.gather(grab(db), grab(bd))
+    if has_cached_bd:
+        db_hits, bd_hits = await grab(db, 2.5), cached_bd
+    else:
+        db_hits, bd_hits = await asyncio.gather(grab(db, 2.5), grab(bd, 3.5))
     for l in rail:
         for k in ("from", "to"):
             s = l[k]
@@ -458,10 +496,22 @@ async def announce(legs):
 
 
 def add_weeks(legs):
-    """Attach the last seven days at the station where you get off."""
+    """Attach the last seven days at the station where you get off, falling back along the same train's earlier stops for through-trains."""
     legs = [l for l in legs if l["rail"]]
-    ask = [{"name": l["name"], "short": l["short"], "evas": S["p"].evas(l["to"]["lat"], l["to"]["lon"], l["to"]["stopId"]),
-            "when": ts(l["to"]["sched"]).astimezone(BERLIN), "is_dep": False} for l in legs]
+    P = S["p"]
+    ask = []
+    for l in legs:
+        alt = []
+        stops = l.get("stops") or []
+        if len(stops) >= 2:
+            for st in reversed(stops[1:-1]):
+                v = st.get("arr") or {}
+                if v.get("sched"):
+                    alt.append({"evas": P.evas(v["lat"], v["lon"], v.get("stopId")), "when": ts(v["sched"]).astimezone(BERLIN), "is_dep": False})
+        if l["from"].get("sched"):
+            alt.append({"evas": P.evas(l["from"]["lat"], l["from"]["lon"], l["from"].get("stopId")), "when": ts(l["from"]["sched"]).astimezone(BERLIN), "is_dep": True})
+        ask.append({"name": l["name"], "short": l["short"], "evas": P.evas(l["to"]["lat"], l["to"]["lon"], l["to"]["stopId"]),
+                    "when": ts(l["to"]["sched"]).astimezone(BERLIN), "is_dep": False, "alt": alt})
     for leg, week in zip(legs, S["h"].weeks(ask)):
         leg["week"] = week
 
@@ -578,7 +628,7 @@ def track(leg: Leg, trip_id, fetched, trip, now, hits=None):
     out = {"tripId": trip_id, "name": leg.name, "short": leg.short, "rail": leg.rail, "walk": leg.walk, "after": leg.after, "walkM": leg.walkM, "afterM": leg.afterM, "live": live, "fetched": fetched,
            "cancelled": bool(t.get("cancelled")), "headsign": t.get("headsign"), "operator": t.get("agencyName"), "startsHere": a == 0,
            "tickets": covers(leg.name, train_number(leg.short), t.get("agencyName"), *((nice(s), s.get("stopId")) for s in (stops[a], stops[b]))), "from": stop_view(stops[a], True), "to": stop_view(stops[b], False),
-           "alerts": [x.get("headerText") for x in t.get("alerts") or [] if x.get("headerText")][:3], "_transitous": raw}
+           "alerts": [x.get("headerText") for x in t.get("alerts") or [] if x.get("headerText")][:3], "_transitous": raw, "_bahn": hits or {}}
     # Last thing we know for sure: the latest stop the train has already left or reached
     passed, cur, origin = None, None, None
     for i, s in enumerate(stops):
@@ -622,7 +672,14 @@ async def bahn_hits(legs):
         evas = S["p"].evas(s.lat, s.lon, s.stopId)
         return (i, k), await bd.stop(evas, leg.short or leg.name, ts(s.sched), k == "from")
 
-    pairs = await asyncio.gather(*(one(i, l, k) for i, l in enumerate(legs) if l.rail for k in ("from", "to")), return_exceptions=True)
+    try:
+        pairs = await asyncio.wait_for(
+            asyncio.gather(*(one(i, l, k) for i, l in enumerate(legs) if l.rail for k in ("from", "to")), return_exceptions=True),
+            timeout=3.5,
+        )
+    except asyncio.TimeoutError:
+        log.warning("bahn.de timed out")
+        return {}
     out = {}
     for pair in pairs:
         if isinstance(pair, Exception):
@@ -635,11 +692,11 @@ async def bahn_hits(legs):
 async def status(legs):
     """Live view and delay distributions for each leg."""
     now = datetime.now(timezone.utc)
-    got, hits = await asyncio.gather(
+    got, hits, _ = await asyncio.gather(
         asyncio.gather(*(fetch_leg(l) for l in legs), return_exceptions=True),
         bahn_hits(legs),
+        S["w"].load([(s.lat, s.lon) for l in legs if l.rail for s in (l.frm, l.to)]),
     )
-    await S["w"].load([(s.lat, s.lon) for l in legs if l.rail for s in (l.frm, l.to)])
     return await asyncio.to_thread(_status, legs, got, now, hits)
 
 
@@ -741,6 +798,7 @@ async def swap(q: Swap):
         trip = {"legs": full}
         for l in full:
             l.pop("_transitous", None)
+            l.pop("_bahn", None)
         finish(trip, dists)
         return trip | {"changed": [0, len(new)] if early else [at, len(full)], "earlier": minutes(ts(legs[0].frm.sched), ts(full[0]["from"]["sched"])),
                        "later": minutes(ts(full[-1]["to"]["sched"]), ts(legs[-1].to.sched))}
@@ -871,7 +929,7 @@ async def also(q: Also):
             mine = leg.name == title(l) or leg.tripId == l["tripId"] or (leg.short and leg.short == l.get("tripShortName"))
             if not (mine and ts(l["from"]["scheduledDeparture"]) == planned):
                 good.setdefault((l["from"]["scheduledDeparture"], l.get("tripShortName") or l["tripId"]), it | {"legs": [l]})
-        return {"trips": (await asyncio.to_thread(rate, list(good.values())))[:8]}
+        return {"trips": (await asyncio.to_thread(rate, list(good.values()), False))[:8]}
     return await per_leg(q.legs, work)
 
 

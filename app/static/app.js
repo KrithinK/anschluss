@@ -1149,7 +1149,7 @@ function openTrip(arg) {
       if (c.extra.route) { drawSignal(); if (!hasMap() && wide.matches) showMap(); }
     }
   });
-  refresh(); details();
+  refresh().then(() => { if (S.cur === c) details(); });
 }
 function openDemoTrip() {
   const now = Date.now(), iso = m => new Date(now + m * 6e4).toISOString();
@@ -1228,7 +1228,7 @@ function details() {
   }).catch(() => {
     if (S.cur === c && !c.extra[name]) { c.extra[name] = c.legs.map(() => null); drawTrip(); }
   });
-  get('platform', '/api/platform'); get('boarding', '/api/boarding'); network(c); timings(c);
+  Promise.allSettled([get('platform', '/api/platform'), get('boarding', '/api/boarding'), network(c)]).then(() => { if (S.cur === c) timings(c); });
 }
 /* The next direct trains between the same two stops */
 async function timings(c = S.cur) {
