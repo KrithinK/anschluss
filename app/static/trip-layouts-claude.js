@@ -145,11 +145,11 @@ function change(ctx, l, next) {
     <h3>${done && c.title ? c.title : c.say || `${gap} min to change`}</h3>${bar && moved ? `<p class="cl-foot-way">Walk over from ${ctx.helpers.esc(l.leg.to.name)}</p>` : c.foot && !bar ? `<p class="cl-foot-way">${c.foot}</p>` : ''}${bar}${c.pair}</div></div>`;
 }
 
-/* Intermediate stops on the exact same 3-column timeline grid: planned & live times left of the rail, dot on the rail, station & platform right */
+/* Intermediate stops on the exact same 3-column timeline grid: arr & dep (planned + live) left of the rail, dot on the rail, station & platform right */
 function midStops(ctx, l, p) {
   const mids = (l.leg.stops || []).slice(1, -1);
   if (!mids.length || !p.fold) return '';
-  const {esc, fmt} = ctx.helpers;
+  const {esc} = ctx.helpers;
   const f = frag(p.fold).firstElementChild;
   const open = f?.classList.contains('open');
   const id = f?.id || `stops${l.i}`;
@@ -157,14 +157,15 @@ function midStops(ctx, l, p) {
   const rows = mids.map((s, m) => {
     const dep = s.dep && (s.dep.sched || s.dep.real) ? s.dep : null;
     const arr = s.arr && (s.arr.sched || s.arr.real) ? s.arr : null;
-    const t = dep || arr || {};
-    const dwell = dep?.sched && arr?.sched ? mins(Date.parse(dep.sched), Date.parse(arr.sched)) : 0;
+    const times = [['arr', arr], ['dep', dep]]
+      .filter(([, t]) => t)
+      .map(([k, t]) => `<div class="cl-mp"><span class="cl-mk">${k}</span><span>${stack(ctx, {...t, cancelled: s.cancelled || t.cancelled}, l.leg.live)}</span></div>`)
+      .join('');
     const pl = pill(ctx, dep || arr || {});
-    const note = dwell >= 2 ? `<small class="cl-mdwell">arr ${fmt(arr.real || arr.sched)} · ${dwell} min stop</small>` : '';
     return `<li class="cl-step cl-midstop ${s.passed ? 'done' : ''} ${s.cancelled ? 'cl-offstop' : ''}">
-      <p class="cl-time cl-mtime">${stack(ctx, {...t, cancelled: s.cancelled || t.cancelled}, l.leg.live)}</p>
+      <div class="cl-mtime">${times}</div>
       <i class="cl-rail cl-mrail" aria-hidden="true"></i>
-      <div class="cl-mat"><span class="cl-mname">${eats[m] || esc(s.name)}${note}</span>${pl}</div>
+      <div class="cl-mat"><span class="cl-mname">${eats[m] || esc(s.name)}</span>${pl}</div>
     </li>`;
   }).join('');
   return `<div class="fold cl-mfold ${open ? 'open' : ''}" id="${esc(id)}"><div ${open ? '' : 'inert'}><ol class="mids cl-mids">${rows}</ol></div></div>`;

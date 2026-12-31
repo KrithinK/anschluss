@@ -1,6 +1,6 @@
 import {left, between, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, verdict, versus, arrival, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalNow, signalText, retime, levels, NETS, WHY, plat, foot, walks} from './parts.js?v=2';
 import {drawMap, recolour, moveTrain, probeAt, closeMap, hasMap} from './map.js?v=2';
-import {CLAUDE_LAYOUTS} from './trip-layouts-claude.js?v=8';
+import {CLAUDE_LAYOUTS} from './trip-layouts-claude.js?v=9';
 import {HOME_LAYOUTS} from './home-layouts-claude.js?v=4';
 const tripLayout = CLAUDE_LAYOUTS[0], homeLayout = HOME_LAYOUTS[0];
 
@@ -1875,11 +1875,22 @@ const acts = {
 ${day(a.sched)} · ${fmt(a.real || a.sched)} – ${fmt(b.real || b.sched)} (${trains})`;
       if (!c.demo && c.legs?.length) url = `${location.origin}/t/${pack(c.legs)}`;
     }
+    const full = text ? `${text}
+${url}` : url;
     try {
-      if (navigator.share) await navigator.share(text ? {title, text, url} : {title, url});
-      else { await navigator.clipboard.writeText(text ? `${text}
-${url}` : url); toast('Route & link copied'); }
-    } catch (e) { if (e.name !== 'AbortError') toast('Could not share. Copy the address of this page instead.'); }
+      if (navigator.share) { await navigator.share(text ? {title, text, url} : {title, url}); return; }
+      if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(full); return toast('Route & link copied'); }
+      const ta = Object.assign(document.createElement('textarea'), {value: full, readOnly: true});
+      ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+      document.body.append(ta); ta.focus({preventScroll: true}); ta.select(); ta.setSelectionRange(0, full.length);
+      const ok = document.execCommand('copy'); ta.remove();
+      if (ok) return toast('Route & link copied');
+      throw new Error('copy failed');
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      sheet.innerHTML = `<div class="grip"></div><button class="icon close" data-act="close" aria-label="Close">${icon('x')}</button><h2 id="sheet-title">Share trip</h2><p class="fine">Native sharing needs HTTPS. Copy the route and link below:</p><textarea readonly rows="4" style="width:100%;margin-top:10px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--sink);color:var(--ink);font:inherit" onclick="this.select()">${esc(full)}</textarea>`;
+      sheet.showModal();
+    }
   },
   calendar: () => calendar(S.cur.data),
   alerts: async () => { const r = await Notification.requestPermission(); toast(r === 'granted' ? 'Alerts are on while this page stays open' : 'Alerts are off'); drawTrip(); },

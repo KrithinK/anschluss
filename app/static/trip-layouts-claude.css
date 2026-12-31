@@ -16,7 +16,7 @@ body[data-trip-skin=c1] #head{padding-bottom:18px}
 /* ---------- the timeline card ---------- */
 .cl-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .cl .tools{margin-bottom:18px}
-.cl-sheet{--col:56px;--pad:10px;--gap:8px;--tm:26px;--half:calc(var(--tm)/2);--stop:21px;--time:20px;--pl:16px;margin-inline:-8px;border-radius:16px;background:var(--card);box-shadow:0 1px 2px #0000000f,0 6px 20px #0000000a;overflow:clip;container-type:inline-size}
+.cl-sheet{--col:62px;--pad:10px;--gap:8px;--tm:26px;--half:calc(var(--tm)/2);--stop:21px;--time:20px;--pl:16px;margin-inline:-8px;border-radius:16px;background:var(--card);box-shadow:0 1px 2px #0000000f,0 6px 20px #0000000a;overflow:clip;container-type:inline-size}
 .cl-step{display:grid;grid-template-columns:var(--col) 24px minmax(0,1fr);gap:0 var(--gap);padding-inline:var(--pad)}
 .cl-ride{--tail:calc(var(--half) + 12px);position:relative;isolation:isolate;padding-top:16px}.cl-ride:has(.cl-end .cl-time em){--tail:calc(var(--tm) + var(--half) + 12px)}.cl .cl-ride{margin:0}
 /* one line behind the whole ride, red as far as the train got */
@@ -49,7 +49,12 @@ body[data-trip-skin=c1] #head{padding-bottom:18px}
 .cl .cl-mids{margin:0;padding:0;list-style:none}
 .cl .cl-midstop{display:grid;grid-template-columns:var(--col) 24px minmax(0,1fr);gap:0 var(--gap);align-items:center;padding:9px var(--pad);min-height:46px}
 .cl .cl-midstop+.cl-midstop{position:relative}.cl .cl-midstop+.cl-midstop::before{content:"";position:absolute;left:calc(var(--pad) + var(--col) + var(--gap) + 24px + var(--gap));right:var(--pad);top:0;height:1px;background:var(--line)}
-.cl-mtime{font-size:16px;line-height:19px}.cl-mtime b{font-weight:750}.cl-mtime em{font-weight:650}
+.cl-mtime{display:grid;gap:4px;text-align:right;font-variant-numeric:tabular-nums}
+.cl-mp{display:grid;grid-template-columns:auto 1fr;align-items:baseline;gap:3px;font-size:14px;font-stretch:92%;line-height:16px}
+.cl-mk{font-size:10.5px;font-weight:600;font-stretch:100%;color:var(--soft);text-align:left}
+.cl-mp :is(b,em){display:block;font-style:normal}
+.cl-mp b{font-weight:750;color:var(--ink)}.cl-mp em{font-weight:650}
+.cl-mp .good{color:var(--goodt)}.cl-mp .mid{color:var(--midt)}.cl-mp .bad{color:var(--badt)}
 .cl-mrail{align-self:stretch;min-height:12px}
 .cl-mrail::after{content:"";position:absolute;left:50%;top:50%;width:12px;height:12px;translate:-50% -50%;border-radius:50%;border:3px solid var(--rail);background:var(--card)}
 .cl-midstop.done .cl-mrail::after{border-color:var(--sun);background:var(--sun)}
@@ -124,5 +129,5 @@ button.cl-chip:hover{box-shadow:inset 0 0 0 2px var(--line)}.cl-chip[aria-expand
   .cl-classes{font-size:15px}.cl-class{gap:10px}.cl-m{width:46px}.cl-eta-w .cl-m{width:180px}
   .cl-ride .cl-pic{max-width:460px}
 }
-@media (min-width:700px){.cl-sheet{--col:72px;--pad:20px;--gap:14px;--tm:32px;--stop:26px;--time:24px;--pl:18px}.cl-sheet,.cl-arrive{margin-inline:0}.cl-at h3{font-stretch:96%}.cl-mtime{font-size:18px;line-height:22px}.cl-mname{font-size:18px}.cl-midstop .cl-pill{font-size:15px}.cl-eta{padding-inline:20px}.cl-eta-box{padding-inline:20px}}
+@media (min-width:700px){.cl-sheet{--col:80px;--pad:20px;--gap:14px;--tm:32px;--stop:26px;--time:24px;--pl:18px}.cl-sheet,.cl-arrive{margin-inline:0}.cl-at h3{font-stretch:96%}.cl-mp{font-size:16px;line-height:19px}.cl-mk{font-size:12px}.cl-mname{font-size:18px}.cl-midstop .cl-pill{font-size:15px}.cl-eta{padding-inline:20px}.cl-eta-box{padding-inline:20px}}
 @media (prefers-reduced-motion:reduce){.cl *{animation:none!important;transition:none!important}}
