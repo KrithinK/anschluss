@@ -153,7 +153,7 @@ function midStops(ctx, l, p) {
   const f = frag(p.fold).firstElementChild;
   const open = f?.classList.contains('open');
   const id = f?.id || `stops${l.i}`;
-  const eats = [...(f?.querySelectorAll('.mids li .where-at > span') || [])].map(e => e.innerHTML);
+  const eats = [...(f?.querySelectorAll('.mids li .where-at > span:first-child') || [])].map(e => e.innerHTML);
   const rows = mids.map((s, m) => {
     const dep = s.dep && (s.dep.sched || s.dep.real) ? s.dep : null;
     const arr = s.arr && (s.arr.sched || s.arr.real) ? s.arr : null;

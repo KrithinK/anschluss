@@ -1,6 +1,6 @@
 import {left, between, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, verdict, versus, arrival, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalNow, signalText, retime, levels, NETS, WHY, plat, foot, walks} from './parts.js?v=2';
 import {drawMap, recolour, moveTrain, probeAt, closeMap, hasMap} from './map.js?v=2';
-import {CLAUDE_LAYOUTS} from './trip-layouts-claude.js?v=9';
+import {CLAUDE_LAYOUTS} from './trip-layouts-claude.js?v=10';
 import {HOME_LAYOUTS} from './home-layouts-claude.js?v=4';
 const tripLayout = CLAUDE_LAYOUTS[0], homeLayout = HOME_LAYOUTS[0];
 
@@ -1865,18 +1865,40 @@ const acts = {
   next: e => { e.disabled = true; e.textContent = 'Loading…'; load(S.next, 'next'); }, previous: e => { e.disabled = true; e.textContent = 'Loading…'; load(S.previous, 'previous'); },
   follow: () => { const c = S.cur; if (c.id) { removed['trip:' + c.id] = Date.now(); trips = trips.filter(t => t.id !== c.id); store.del('snap:' + c.id); offDel(c.id); c.id = null; toast('Trip removed'); } else { c.id = Date.now().toString(36); delete removed['trip:' + c.id]; trips.push({id: c.id, legs: c.legs, updatedAt: Date.now()}); if (c.data) saveSnap(c.id, c.data); if (Object.keys(c.extra).length) offSave(c.id, c.legs, {...c.extra, routeNetwork: mine.network}); toast('Saved offline in My trips'); } markDirty(); badge(); drawTrip(); drawNowBar(); },
   share: async () => {
-    const c = S.cur, legs = c?.data?.legs || c?.legs;
+    const c = S.cur, d = c?.data, legs = d?.legs || c?.legs;
     let title = document.title, text = '', url = location.href;
     if (legs?.length) {
-      const a = legs[0].from, b = legs.at(-1).to;
-      const trains = legs.map(l => short(l.name)).join(' → ');
+      const a = legs[0].from, b = legs.at(-1).to, changes = legs.length - 1;
+      const dur = span(mins(b.real || b.sched, a.real || a.sched));
+      const chg = changes ? `${changes} change${changes > 1 ? 's' : ''}` : 'direct';
+      const pl = s => s.track ? ` (Pl. ${s.track})` : s.usual?.track ? ` (usually Pl. ${s.usual.track})` : '';
+      const lines = [
+        `🚆 ${a.name} → ${b.name}`,
+        `📅 ${day(a.sched)} · ${fmt(a.real || a.sched)} – ${fmt(b.real || b.sched)} (${dur} · ${chg})`,
+      ];
+      if (d) {
+        const o = odds(d);
+        if (o.off) lines.push(`❌ ${o.say}`);
+        else if (o.p != null) {
+          const dot = o.p >= .8 ? '🟢' : o.p >= .5 ? '🟡' : '🔴';
+          lines.push(`${dot} ${pct(o.p)}% ${o.what}`);
+        } else if (o.late > 0) lines.push(`⏱️ Expected +${o.late} min late`);
+      }
+      lines.push('');
+      legs.forEach((l, i) => {
+        if (i > 0) {
+          const prev = legs[i - 1], gap = mins(l.from.real || l.from.sched, prev.to.real || prev.to.sched);
+          lines.push(`  ↪ ${gap} min change at ${l.from.name}`);
+        }
+        const late = l.cancelled ? ' · Cancelled' : l.from.delay > 0 ? ` (+${l.from.delay}m)` : '';
+        lines.push(`• ${fmt(l.from.real || l.from.sched)} ${l.from.name}${pl(l.from)} → ${fmt(l.to.real || l.to.sched)} ${l.to.name}${pl(l.to)} · ${short(l.name)}${late}`);
+      });
+      lines.push('', 'Follow live times & platforms:');
       title = `${a.name} → ${b.name}`;
-      text = `${a.name} → ${b.name}
-${day(a.sched)} · ${fmt(a.real || a.sched)} – ${fmt(b.real || b.sched)} (${trains})`;
+      text = lines.join('\n');
       if (!c.demo && c.legs?.length) url = `${location.origin}/t/${pack(c.legs)}`;
     }
-    const full = text ? `${text}
-${url}` : url;
+    const full = text ? `${text}\n${url}` : url;
     try {
       if (navigator.share) { await navigator.share(text ? {title, text, url} : {title, url}); return; }
       if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(full); return toast('Route & link copied'); }
@@ -1888,7 +1910,7 @@ ${url}` : url;
       throw new Error('copy failed');
     } catch (e) {
       if (e.name === 'AbortError') return;
-      sheet.innerHTML = `<div class="grip"></div><button class="icon close" data-act="close" aria-label="Close">${icon('x')}</button><h2 id="sheet-title">Share trip</h2><p class="fine">Native sharing needs HTTPS. Copy the route and link below:</p><textarea readonly rows="4" style="width:100%;margin-top:10px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--sink);color:var(--ink);font:inherit" onclick="this.select()">${esc(full)}</textarea>`;
+      sheet.innerHTML = `<div class="grip"></div><button class="icon close" data-act="close" aria-label="Close">${icon('x')}</button><h2 id="sheet-title">Share trip</h2><p class="fine">Native sharing needs HTTPS. Copy the route and link below:</p><textarea readonly rows="8" style="width:100%;margin-top:10px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--sink);color:var(--ink);font:inherit" onclick="this.select()">${esc(full)}</textarea>`;
       sheet.showModal();
     }
   },
