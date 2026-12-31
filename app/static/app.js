@@ -1,6 +1,6 @@
 import {left, between, whereabouts, trainSpot, esc, fmt, day, ms, mins, span, pct, tone, short, lateTone, icon, ring, odds, verdict, versus, arrival, strip, clock, track, miniweek, week, weekText, dayLine, platform, signal, signalNow, signalText, retime, levels, NETS, WHY, plat, foot, walks} from './parts.js?v=2';
 import {drawMap, recolour, moveTrain, probeAt, closeMap, hasMap} from './map.js?v=2';
-import {CLAUDE_LAYOUTS} from './trip-layouts-claude.js?v=7';
+import {CLAUDE_LAYOUTS} from './trip-layouts-claude.js?v=8';
 import {HOME_LAYOUTS} from './home-layouts-claude.js?v=4';
 const tripLayout = CLAUDE_LAYOUTS[0], homeLayout = HOME_LAYOUTS[0];
 

@@ -145,6 +145,31 @@ function change(ctx, l, next) {
     <h3>${done && c.title ? c.title : c.say || `${gap} min to change`}</h3>${bar && moved ? `<p class="cl-foot-way">Walk over from ${ctx.helpers.esc(l.leg.to.name)}</p>` : c.foot && !bar ? `<p class="cl-foot-way">${c.foot}</p>` : ''}${bar}${c.pair}</div></div>`;
 }
 
+/* Intermediate stops on the exact same 3-column timeline grid: planned & live times left of the rail, dot on the rail, station & platform right */
+function midStops(ctx, l, p) {
+  const mids = (l.leg.stops || []).slice(1, -1);
+  if (!mids.length || !p.fold) return '';
+  const {esc, fmt} = ctx.helpers;
+  const f = frag(p.fold).firstElementChild;
+  const open = f?.classList.contains('open');
+  const id = f?.id || `stops${l.i}`;
+  const eats = [...(f?.querySelectorAll('.mids li .where-at > span') || [])].map(e => e.innerHTML);
+  const rows = mids.map((s, m) => {
+    const dep = s.dep && (s.dep.sched || s.dep.real) ? s.dep : null;
+    const arr = s.arr && (s.arr.sched || s.arr.real) ? s.arr : null;
+    const t = dep || arr || {};
+    const dwell = dep?.sched && arr?.sched ? mins(Date.parse(dep.sched), Date.parse(arr.sched)) : 0;
+    const pl = pill(ctx, dep || arr || {});
+    const note = dwell >= 2 ? `<small class="cl-mdwell">arr ${fmt(arr.real || arr.sched)} · ${dwell} min stop</small>` : '';
+    return `<li class="cl-step cl-midstop ${s.passed ? 'done' : ''} ${s.cancelled ? 'cl-offstop' : ''}">
+      <p class="cl-time cl-mtime">${stack(ctx, {...t, cancelled: s.cancelled || t.cancelled}, l.leg.live)}</p>
+      <i class="cl-rail cl-mrail" aria-hidden="true"></i>
+      <div class="cl-mat"><span class="cl-mname">${eats[m] || esc(s.name)}${note}</span>${pl}</div>
+    </li>`;
+  }).join('');
+  return `<div class="fold cl-mfold ${open ? 'open' : ''}" id="${esc(id)}"><div ${open ? '' : 'inert'}><ol class="mids cl-mids">${rows}</ol></div></div>`;
+}
+
 /* The connection from top to bottom: times left, the line, everything else right.
    The stops are the biggest thing in it */
 function steps(ctx) {
@@ -154,7 +179,8 @@ function steps(ctx) {
   return `${walk(ctx.parts.walkStartHtml)}${ctx.legs.map((l, k) => {
     const p = parts(l), next = ctx.legs[k + 1], more = p.toggle || p.also ? `<div class="cl-more">${p.toggle}${p.also}</div>` : '';
     return `<section class="cl-ride ${state(l)}" data-leg-idx="${l.i}" style="--done:${progress(l)}%;--at:${progress(l) / 100}">${stop(l, l.leg.from, p.a, `go${l.i}`, false)}
-      <div class="cl-step"><p class="cl-time cl-dur">${span(Math.max(0, mins(at(l.leg.to), at(l.leg.from)))).replace(/ (?=min)/, '&nbsp;')}</p><span></span><div class="cl-body"><p class="cl-name">${badge(ctx, l)}<span>${p.to}</span></p>${p.where}${p.rest}${chips(ctx, l)}${more}${p.fold}</div></div>
+      <div class="cl-step"><p class="cl-time cl-dur">${span(Math.max(0, mins(at(l.leg.to), at(l.leg.from)))).replace(/ (?=min)/, '&nbsp;')}</p><span></span><div class="cl-body"><p class="cl-name">${badge(ctx, l)}<span>${p.to}</span></p>${p.where}${p.rest}${chips(ctx, l)}${more}</div></div>
+      ${midStops(ctx, l, p)}
       ${stop(l, l.leg.to, p.b, `end${l.i}`, true)}</section>${next ? change(ctx, l, next) : ''}`;
   }).join('')}${walk(ctx.parts.walkEndHtml)}`;
 }

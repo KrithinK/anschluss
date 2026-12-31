@@ -43,10 +43,23 @@ body[data-trip-skin=c1] #head{padding-bottom:18px}
 .cl-fern{background:linear-gradient(var(--sun),var(--sun)) 0 100%/100% 3px no-repeat,#fff;color:#14161a;padding-bottom:6px;box-shadow:0 0 0 1px var(--line)}.cl-fern>span{border-color:#14161a66}
 .cl-sbahn{background:#08704a}.cl-ubahn{background:#174ea6}.cl-flix{background:#73d700;color:#14161a}.cl-city{background:#814997}.cl-cancelled{opacity:.7;text-decoration:line-through}
 .cl-more{display:flex;flex-wrap:wrap;gap:0 18px;margin:8px 0 -6px}.cl-more .also{min-height:44px;font-size:14px}.cl-body .fold.open{margin-top:6px}
-/* the stops on the way: smaller than where you get on and off, bigger than the facts */
+/* the stops on the way: planned & live time left of the rail, dot on the rail, station & platform pill right */
 .cl-more .toggle{gap:6px;font-size:17px;font-weight:700}.cl-more .toggle .i{width:20px;height:20px}
-.cl .mids li{grid-template-columns:102px minmax(0,1fr);gap:8px;padding:11px 0}.cl .mids li+li{border-top:1px solid var(--line)}
-.cl .mids .when p{gap:5px}.cl .mids .where-at{font-size:17px;font-weight:650;font-stretch:92%;line-height:1.3}.cl .mids .where-at small{font-size:13px;font-weight:400}.cl .mids .when .clock{font-size:17px}.cl .mids .track{font-size:14px}
+.cl-mfold.open{margin:2px 0 8px}
+.cl .cl-mids{margin:0;padding:0;list-style:none}
+.cl .cl-midstop{display:grid;grid-template-columns:var(--col) 24px minmax(0,1fr);gap:0 var(--gap);align-items:center;padding:9px var(--pad);min-height:46px}
+.cl .cl-midstop+.cl-midstop{position:relative}.cl .cl-midstop+.cl-midstop::before{content:"";position:absolute;left:calc(var(--pad) + var(--col) + var(--gap) + 24px + var(--gap));right:var(--pad);top:0;height:1px;background:var(--line)}
+.cl-mtime{font-size:16px;line-height:19px}.cl-mtime b{font-weight:750}.cl-mtime em{font-weight:650}
+.cl-mrail{align-self:stretch;min-height:12px}
+.cl-mrail::after{content:"";position:absolute;left:50%;top:50%;width:12px;height:12px;translate:-50% -50%;border-radius:50%;border:3px solid var(--rail);background:var(--card)}
+.cl-midstop.done .cl-mrail::after{border-color:var(--sun);background:var(--sun)}
+.cl-mat{display:flex;align-items:center;justify-content:space-between;gap:6px 10px;min-width:0}
+.cl-mname{flex:1;min-width:0;font-size:17px;font-weight:650;font-stretch:92%;line-height:1.25;overflow-wrap:anywhere}
+.cl-mname .eat{font:inherit;color:inherit;text-align:left}.cl-mname .eat .i{width:14px;height:14px}
+.cl-mdwell{display:block;margin-top:2px;font-size:13px;font-weight:500;font-stretch:100%;color:var(--soft)}
+.cl-midstop .cl-pill{font-size:14px;padding:2px 8px}
+.cl-midstop.done .cl-mtime,.cl-midstop.done .cl-mname,.cl-midstop.done .cl-pill{opacity:.62}
+.cl-midstop.cl-offstop .cl-mname{text-decoration:line-through;color:var(--soft)}
 .cl-walk{display:flex;gap:10px;align-items:flex-start;padding:10px 0;font-size:15px;line-height:1.35}.cl-walk :is(b,span){display:block}.cl-walk span{color:var(--soft)}
 .cl-transfer,.cl-foot{background:var(--band)}.cl-transfer{padding-block:12px}
 :is(.cl-transfer,.cl-foot)>.cl-rail{margin-block:-12px;background:radial-gradient(circle,var(--rail) 2.200px,transparent 2.700px) 50% 0/6px 11px repeat-y}.cl-foot>.cl-rail{margin-block:0}
@@ -111,5 +124,5 @@ button.cl-chip:hover{box-shadow:inset 0 0 0 2px var(--line)}.cl-chip[aria-expand
   .cl-classes{font-size:15px}.cl-class{gap:10px}.cl-m{width:46px}.cl-eta-w .cl-m{width:180px}
   .cl-ride .cl-pic{max-width:460px}
 }
-@media (min-width:700px){.cl-sheet{--col:72px;--pad:20px;--gap:14px;--tm:32px;--stop:26px;--time:24px;--pl:18px}.cl-sheet,.cl-arrive{margin-inline:0}.cl-at h3{font-stretch:96%}.cl .mids li{grid-template-columns:116px minmax(0,1fr)}.cl .mids .where-at,.cl .mids .when .clock{font-size:18px}.cl-eta{padding-inline:20px}.cl-eta-box{padding-inline:20px}}
+@media (min-width:700px){.cl-sheet{--col:72px;--pad:20px;--gap:14px;--tm:32px;--stop:26px;--time:24px;--pl:18px}.cl-sheet,.cl-arrive{margin-inline:0}.cl-at h3{font-stretch:96%}.cl-mtime{font-size:18px;line-height:22px}.cl-mname{font-size:18px}.cl-midstop .cl-pill{font-size:15px}.cl-eta{padding-inline:20px}.cl-eta-box{padding-inline:20px}}
 @media (prefers-reduced-motion:reduce){.cl *{animation:none!important;transition:none!important}}
