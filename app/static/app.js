@@ -442,6 +442,9 @@ const go = h => { if (location.hash === h) route(); else location.hash = h; };
 const keyOf = legs => legs.map(l => l.short + l.from.sched).join('|');
 
 function route() {
+  if (location.pathname.startsWith('/t/') && location.pathname.length > 3) {
+    history.replaceState(null, '', '/#/trip/' + location.pathname.slice(3));
+  }
   const [, view = '', arg = ''] = location.hash.split('/');
   if (view === 'sync') {
     const key = parseSyncKey(arg);
@@ -1861,7 +1864,23 @@ const acts = {
   close: () => sheet.close(), allfood: () => { sheet.food.all = true; drawFood(); }, refresh, anyticket: () => setTicket('any'), again: () => { S.loading = true; drawResults(); load(); },
   next: e => { e.disabled = true; e.textContent = 'Loading…'; load(S.next, 'next'); }, previous: e => { e.disabled = true; e.textContent = 'Loading…'; load(S.previous, 'previous'); },
   follow: () => { const c = S.cur; if (c.id) { removed['trip:' + c.id] = Date.now(); trips = trips.filter(t => t.id !== c.id); store.del('snap:' + c.id); offDel(c.id); c.id = null; toast('Trip removed'); } else { c.id = Date.now().toString(36); delete removed['trip:' + c.id]; trips.push({id: c.id, legs: c.legs, updatedAt: Date.now()}); if (c.data) saveSnap(c.id, c.data); if (Object.keys(c.extra).length) offSave(c.id, c.legs, {...c.extra, routeNetwork: mine.network}); toast('Saved offline in My trips'); } markDirty(); badge(); drawTrip(); drawNowBar(); },
-  share: async () => { const url = location.href, title = document.title; try { if (navigator.share) await navigator.share({title, url}); else { await navigator.clipboard.writeText(url); toast('Link copied'); } } catch (e) { if (e.name !== 'AbortError') toast('Could not share. Copy the address of this page instead.'); } },
+  share: async () => {
+    const c = S.cur, legs = c?.data?.legs || c?.legs;
+    let title = document.title, text = '', url = location.href;
+    if (legs?.length) {
+      const a = legs[0].from, b = legs.at(-1).to;
+      const trains = legs.map(l => short(l.name)).join(' → ');
+      title = `${a.name} → ${b.name}`;
+      text = `${a.name} → ${b.name}
+${day(a.sched)} · ${fmt(a.real || a.sched)} – ${fmt(b.real || b.sched)} (${trains})`;
+      if (!c.demo && c.legs?.length) url = `${location.origin}/t/${pack(c.legs)}`;
+    }
+    try {
+      if (navigator.share) await navigator.share(text ? {title, text, url} : {title, url});
+      else { await navigator.clipboard.writeText(text ? `${text}
+${url}` : url); toast('Route & link copied'); }
+    } catch (e) { if (e.name !== 'AbortError') toast('Could not share. Copy the address of this page instead.'); }
+  },
   calendar: () => calendar(S.cur.data),
   alerts: async () => { const r = await Notification.requestPermission(); toast(r === 'granted' ? 'Alerts are on while this page stays open' : 'Alerts are off'); drawTrip(); },
   'star-route': () => { if (S.ends) toggleRoute(S.ends[0], S.ends[1]); },

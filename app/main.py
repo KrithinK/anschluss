@@ -1,5 +1,7 @@
 """Web server: station search, trip search with probabilities, and live tracking."""
 import asyncio
+import base64
+import html
 import json
 import logging
 import math
@@ -12,9 +14,9 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -1168,6 +1170,65 @@ def sync_delete(x_sync_key: str | None = Header(default=None, alias="X-Sync-Key"
     if not S["v"].delete(sync_key_or_400(x_sync_key)):
         raise HTTPException(404, "Sync key not found.")
     return JSONResponse({"deleted": True}, headers=NO_STORE)
+
+
+def decode_share_trip(packed: str):
+    """Decode a URL-safe base64 packed trip into (title, description) for link previews, or None."""
+    if not packed or len(packed) > 8192 or not re.fullmatch(r"[A-Za-z0-9_-]+", packed):
+        return None
+    try:
+        pad = "=" * (-len(packed) % 4)
+        legs = json.loads(base64.urlsafe_b64decode(packed + pad).decode("utf-8"))
+        if not isinstance(legs, list) or not legs or len(legs) > 8:
+            return None
+        origin, dest = str(legs[0][5][0]), str(legs[-1][6][0])
+        dep_t, arr_t = ts(str(legs[0][5][4])), ts(str(legs[-1][6][4]))
+        trains = [re.sub(r"\s*\(.*?\)", "", str(l[1])).strip() or str(l[1]) for l in legs]
+        title_txt = f"{origin} → {dest}"
+        bits = []
+        if dep_t and arr_t:
+            d0, d1 = dep_t.astimezone(BERLIN), arr_t.astimezone(BERLIN)
+            bits.append(f"{d0.strftime('%a %d %b').replace(' 0', ' ')} · {d0.strftime('%H:%M')} – {d1.strftime('%H:%M')}")
+        if trains:
+            bits.append(" → ".join(trains))
+        bits.append("Live times & connection odds on Anschluss")
+        return title_txt, " · ".join(bits)
+    except Exception:
+        return None
+
+
+@app.get("/t/{packed}")
+def share_preview(packed: str, request: Request):
+    """Serve Open Graph metadata for shared trip links (WhatsApp/Telegram/iMessage) and redirect to the SPA."""
+    decoded = decode_share_trip(packed)
+    safe_packed = packed if decoded else ""
+    target = f"/#/trip/{safe_packed}" if safe_packed else "/#/"
+    title_txt, desc_txt = decoded or ("Anschluss", "Live German trains, connection odds and trackside signal.")
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",")[0].strip()
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    base = f"{proto}://{host}".rstrip("/")
+    page_url = f"{base}/t/{safe_packed}" if safe_packed else f"{base}/"
+    img_url = f"{base}/icon-512.png"
+    e = html.escape
+    body = (
+        f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        f'<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f'<title>{e(title_txt)} · Anschluss</title>'
+        f'<meta name="description" content="{e(desc_txt)}">'
+        f'<meta property="og:type" content="website">'
+        f'<meta property="og:site_name" content="Anschluss">'
+        f'<meta property="og:title" content="{e(title_txt)}">'
+        f'<meta property="og:description" content="{e(desc_txt)}">'
+        f'<meta property="og:url" content="{e(page_url)}">'
+        f'<meta property="og:image" content="{e(img_url)}">'
+        f'<meta name="twitter:card" content="summary">'
+        f'<meta name="twitter:title" content="{e(title_txt)}">'
+        f'<meta name="twitter:description" content="{e(desc_txt)}">'
+        f'<meta http-equiv="refresh" content="0;url={e(target)}">'
+        f'<script>location.replace({json.dumps(target)});</script>'
+        f'</head><body><p><a href="{e(target)}">{e(title_txt)}</a></p></body></html>'
+    )
+    return HTMLResponse(body, headers={"Cache-Control": "no-cache"})
 
 
 class Site(StaticFiles):
